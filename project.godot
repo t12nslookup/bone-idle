@@ -1,0 +1,28 @@
+; Bone Idle - open this project in Godot 4.4 or newer.
+config_version=5
+
+[application]
+config/name="Bone Idle"
+config/icon="res://icon.svg"
+run/main_scene="res://main.tscn"
+config/description="An idle game about digging up the past."
+
+[display]
+window/size/viewport_width=480
+window/size/viewport_height=854
+window/size/window_width_override=480
+window/size/window_height_override=854
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation=1
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/default_filters/use_nearest_mipmap_filter=false
+textures/canvas_textures/default_texture_filter=0
+textures/vram_compression/import_etc2_astc=true
+
+[application/config]
+use_custom_user_dir=true
+custom_user_dir_name="BoneIdle"

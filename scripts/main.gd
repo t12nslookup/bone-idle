@@ -1,0 +1,727 @@
+extends Control
+
+const Game = preload("res://scripts/game.gd")
+const Data = preload("res://scripts/game_data.gd")
+const Banner = preload("res://scripts/pixel_banner.gd")
+const Crew = preload("res://scripts/crew.gd")
+const FakeAd = preload("res://scripts/fake_ad.gd")
+
+var game = Game.new()
+var tab = "Sites"
+var content: VBoxContainer
+var scroll: ScrollContainer
+var cash_label: Label
+var notice_label: Label
+var save_timer = 0.0
+var refresh_timer = 0.0
+var suspended_at = 0.0
+var save_blocked = false
+var message = ""
+var notice_panel: PanelContainer
+var notice_content: VBoxContainer
+var notice_open = false
+var confirming_prestige = false
+var selected_person = -1
+var offline_messages: Array[String] = []
+var backup_dialog: FileDialog
+var restore_confirmation: ConfirmationDialog
+var overwrite_confirmation: ConfirmationDialog
+var touch_scrolling = false
+
+func _ready() -> void:
+	_build_shell()
+	if not game.load_game():
+		save_blocked = true
+		message = game.last_error
+	else:
+		var elapsed = maxf(0.0, Time.get_unix_time_from_system() - game.state.saved_at)
+		if elapsed >= 2.0 and FileAccess.file_exists(Game.SAVE_PATH):
+			var report = game.advance_offline(game.offline_seconds(elapsed))
+			_queue_offline_report(report)
+			_save()
+	_refresh()
+
+func _process(delta: float) -> void:
+	if suspended_at > 0.0:
+		return
+	game.advance(delta)
+	_show_next_notice()
+	refresh_timer += delta
+	save_timer += delta
+	if refresh_timer >= 1.0 and not touch_scrolling and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		refresh_timer = 0.0
+		_refresh()
+	if save_timer >= 10.0:
+		save_timer = 0.0
+		_save()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_PAUSED:
+		suspended_at = Time.get_unix_time_from_system()
+		_save()
+	elif what == NOTIFICATION_APPLICATION_RESUMED and suspended_at > 0.0:
+		var elapsed = maxf(0.0, Time.get_unix_time_from_system() - suspended_at)
+		suspended_at = 0.0
+		if not save_blocked:
+			var report = game.advance_offline(game.offline_seconds(elapsed))
+			_queue_offline_report(report)
+		_refresh()
+		_save()
+	elif what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_save()
+
+func _save() -> void:
+	if not save_blocked and not game.save_game():
+		message = game.last_error
+		notice_label.text = message
+
+func _build_shell() -> void:
+	var background = ColorRect.new()
+	background.color = Color("#19262b")
+	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(background)
+	var outer = MarginContainer.new()
+	outer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for side in ["left", "right", "top", "bottom"]:
+		outer.add_theme_constant_override("margin_" + side, 12)
+	add_child(outer)
+	var column = VBoxContainer.new()
+	column.add_theme_constant_override("separation", 6)
+	outer.add_child(column)
+	var heading = HBoxContainer.new()
+	column.add_child(heading)
+	var title = _label("BONE IDLE", 28, Color("#f4dfaa"))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	heading.add_child(title)
+	var settings_button = _button("Settings")
+	settings_button.pressed.connect(_switch_tab.bind("Settings"))
+	heading.add_child(settings_button)
+	cash_label = _label("", 19, Color("#e5c978"))
+	column.add_child(cash_label)
+	column.add_child(Banner.new())
+	notice_label = _label("", 14, Color("#e7bd77"))
+	notice_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(notice_label)
+	notice_panel = PanelContainer.new()
+	notice_panel.visible = false
+	column.add_child(notice_panel)
+	notice_content = VBoxContainer.new()
+	notice_panel.add_child(notice_content)
+	var tabs = HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 3)
+	column.add_child(tabs)
+	for name in ["Sites", "Crew", "Office", "Finds", "Upgrades", "Company"]:
+		var button = _button(name)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.add_theme_font_size_override("font_size", 13)
+		button.clip_text = true
+		button.pressed.connect(_switch_tab.bind(name))
+		tabs.add_child(button)
+	scroll = ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.scroll_deadzone = 8
+	scroll.scroll_started.connect(func(): touch_scrolling = true)
+	scroll.scroll_ended.connect(func(): touch_scrolling = false)
+	column.add_child(scroll)
+	content = VBoxContainer.new()
+	content.mouse_filter = Control.MOUSE_FILTER_PASS
+	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content.add_theme_constant_override("separation", 8)
+	scroll.add_child(content)
+	backup_dialog = FileDialog.new()
+	backup_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	backup_dialog.use_native_dialog = true
+	backup_dialog.filters = PackedStringArray(["*.json ; Bone Idle backup ; application/json"])
+	backup_dialog.file_selected.connect(_backup_file_selected)
+	add_child(backup_dialog)
+	restore_confirmation = ConfirmationDialog.new()
+	restore_confirmation.title = "Restore backup?"
+	restore_confirmation.dialog_text = "Restoring replaces your current game. Export a backup first if you want to keep it."
+	restore_confirmation.confirmed.connect(_open_restore_dialog)
+	add_child(restore_confirmation)
+	overwrite_confirmation = ConfirmationDialog.new()
+	overwrite_confirmation.title = "Save this session?"
+	overwrite_confirmation.dialog_text = "This replaces the unreadable save with your current session. A copy of the old save will be kept on this device."
+	overwrite_confirmation.confirmed.connect(_overwrite_blocked_save)
+	add_child(overwrite_confirmation)
+
+func _switch_tab(name: String) -> void:
+	tab = name
+	scroll.scroll_vertical = 0
+	_refresh()
+
+func _refresh() -> void:
+	if not is_instance_valid(content):
+		return
+	var old_scroll = scroll.scroll_vertical
+	cash_label.text = "CASH %s   |   REPUTATION %d" % [money(game.state.cash), int(game.state.points)]
+	notice_label.text = message if not message.is_empty() else "Find bones. Grow your company. Dig beyond Earth."
+	for child in content.get_children():
+		content.remove_child(child)
+		child.queue_free()
+	match tab:
+		"Sites": _sites_view()
+		"Crew": _crew_view()
+		"Office": _office_view()
+		"Finds": _finds_view()
+		"Upgrades": _upgrades_view()
+		"Company": _company_view()
+		"Settings": _settings_view()
+	scroll.set_deferred("scroll_vertical", old_scroll)
+
+func _settings_view() -> void:
+	var backup = _card("LOCAL BACKUP", "Your game saves on this device. Export a backup to a separate file, and keep it somewhere safe. Restoring replaces your current game.")
+	if OS.has_feature("web"):
+		backup.add_child(_label("Backup import and export are not available in web builds yet.", 14, Color("#e7bd77")))
+	else:
+		_action(backup, "Export backup", _open_export_dialog, save_blocked)
+		_action(backup, "Restore backup", _confirm_restore)
+	if save_blocked:
+		backup.add_child(_label("Export is unavailable until a valid save is restored.", 14, Color("#e7bd77")))
+		_action(backup, "Save current session instead", _confirm_overwrite)
+	_card("LANGUAGE", "English. Additional languages are not available yet.")
+	var adverts = _card("ADVERTISEMENTS", "Optional fake ads only: silly pictures, no network and no rewards yet. No real ads or purchases are available.")
+	_action(adverts, "Preview a fake ad", _preview_fake_ad)
+
+func _preview_fake_ad() -> void:
+	var focused = get_viewport().gui_get_focus_owner()
+	if focused:
+		focused.release_focus()
+	add_child(FakeAd.new())
+
+func _open_export_dialog() -> void:
+	backup_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	backup_dialog.current_file = "bone-idle-backup.json"
+	backup_dialog.popup_centered_ratio(0.9)
+
+func _confirm_restore() -> void:
+	restore_confirmation.popup_centered()
+
+func _confirm_overwrite() -> void:
+	overwrite_confirmation.popup_centered()
+
+func _overwrite_blocked_save() -> void:
+	if game.preserve_and_overwrite_save():
+		save_blocked = false
+		message = "Current session saved. Previous save preserved at %s" % game.last_error
+	else:
+		message = game.last_error
+	_refresh()
+
+func _open_restore_dialog() -> void:
+	backup_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	backup_dialog.current_file = ""
+	backup_dialog.popup_centered_ratio(0.9)
+
+func _backup_file_selected(path: String) -> void:
+	if backup_dialog.file_mode == FileDialog.FILE_MODE_SAVE_FILE:
+		message = "Backup exported." if game.export_backup(path) else game.last_error
+	else:
+		if game.restore_backup(path):
+			save_blocked = false
+			selected_person = -1
+			confirming_prestige = false
+			offline_messages.clear()
+			notice_open = false
+			notice_panel.visible = false
+			message = "Backup restored."
+		else:
+			message = game.last_error
+	_refresh()
+
+func _card(title: String, description: String) -> VBoxContainer:
+	var panel = PanelContainer.new()
+	panel.mouse_filter = Control.MOUSE_FILTER_PASS
+	var style = StyleBoxFlat.new()
+	style.bg_color = Color("#304047")
+	style.border_color = Color("#60736c")
+	style.set_border_width_all(2)
+	style.set_content_margin_all(10)
+	panel.add_theme_stylebox_override("panel", style)
+	content.add_child(panel)
+	var box = VBoxContainer.new()
+	box.mouse_filter = Control.MOUSE_FILTER_PASS
+	box.add_theme_constant_override("separation", 5)
+	panel.add_child(box)
+	box.add_child(_label(title, 19, Color("#f4dfaa")))
+	var detail = _label(description, 15, Color("#d8ded2"))
+	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(detail)
+	return box
+
+func _label(text: String, font_size: int, color: Color) -> Label:
+	var label = Label.new()
+	label.text = text
+	label.add_theme_font_size_override("font_size", font_size)
+	label.add_theme_color_override("font_color", color)
+	return label
+
+func _button(text: String) -> Button:
+	var button = Button.new()
+	button.mouse_filter = Control.MOUSE_FILTER_PASS
+	button.text = text
+	button.custom_minimum_size.y = 38
+	button.add_theme_font_size_override("font_size", 15)
+	return button
+
+func _action(box: VBoxContainer, text: String, action: Callable, disabled: bool = false) -> void:
+	var button = _button(text)
+	button.disabled = disabled
+	button.pressed.connect(action)
+	box.add_child(button)
+
+func _sites_view() -> void:
+	var stock_value = 0.0
+	for value in game.state.inventory:
+		stock_value += value
+	for value in game.state.mythical_inventory:
+		stock_value += value
+	var seller = "hired (see Office tab)" if game.has_store("seller") else "not hired (buy in the reputation store)"
+	var sales = _card("FIND SALES", "Seller: %s\nStored finds: %s. Values are fixed when discovered. Sell finds before selling the company, as only sold finds count." % [seller, money(stock_value)])
+	for i in Data.FINDS.size():
+		if game.state.inventory[i] > 0:
+			sales.add_child(_label("%s: %s" % [Data.FINDS[i].name, money(game.state.inventory[i])], 14, Color("#d8ded2")))
+	for i in Data.MYTHICAL.size():
+		if game.state.mythical_inventory[i] > 0:
+			sales.add_child(_label("%s: %s" % [Data.MYTHICAL[i].name, money(game.state.mythical_inventory[i])], 14, Color("#d8ded2")))
+	_action(sales, "Sell stored finds", _sell_inventory, stock_value <= 0.0)
+	if game.state.cash < 1.0 and stock_value <= 0.0:
+		_action(sales, "\u266a Go busking for emergency cash \u266a", _busk)
+	for i in Data.SITES.size():
+		var info: Dictionary = Data.SITES[i]
+		var site: Dictionary = game.state.sites[i]
+		var desc = "%s  |  Yield x%.1f\n" % [info.location, info.quality]
+		if site.owned:
+			var assigned = int(game.crew_counts()[i])
+			var limits: Array = Data.SITE_CREW[i]
+			desc += "%d / %d searches  (%d%%)  |  crew %d (needs %d-%d)" % [int(site.searched), info.searches, int(100.0 * site.searched / info.searches), assigned, limits[0], limits[1]]
+			if assigned < limits[0] and site.searched < info.searches:
+				desc += "\nNEEDS MORE CREW: no searching until at least %d people are assigned." % limits[0]
+			if site.investigation > 0:
+				desc += "\nPOLICE INVESTIGATION: %ds remaining" % int(ceil(site.investigation))
+			elif not site.police_report.is_empty():
+				desc += "\nPolice report: %s human remains; investigation closed." % site.police_report
+			elif site.searched >= info.searches:
+				desc += "\nExhausted. Sell and buy again for a fresh site."
+			if site.searched >= info.searches and not site.police_report.is_empty() and site.investigation <= 0:
+				desc += "\nExhausted. Sell and buy again for a fresh site."
+			if info.pool == "earth" or site.human_finds > 0:
+				desc += "\nHuman discoveries: %d" % int(site.human_finds)
+			for find_id in Data.FINDS.size():
+				if site.finds[find_id] > 0:
+					desc += "\n%s: %d" % [Data.FINDS[find_id].name, int(site.finds[find_id])]
+			desc += "\nFirst completion bonus: %s (%s)" % [money(game.completion_bonus(i)), "claimed" if game.state.completed_sites[i] else "available"]
+			var box = _card(info.name, desc)
+			_action(box, "Sell site for %s" % money(game.site_sale_value(i)), _sell_site.bind(i), site.investigation > 0)
+		else:
+			desc += "Cost %s  |  unlock at %s company sales" % [money(game.site_buy_price(i)), money(info.unlock)]
+			var box = _card(info.name, desc)
+			_action(box, "Buy site", _buy_site.bind(i), game.state.cash < game.site_buy_price(i) or game.state.earned < info.unlock)
+
+func _crew_view() -> void:
+	var warnings: Array[String] = []
+	var counts = game.crew_counts()
+	for person in game.state.people:
+		var site_id = int(person.site)
+		if site_id < 0 and not person.training:
+			warnings.append("%s is unassigned" % person.name)
+		elif site_id >= 0 and not game.site_open(site_id):
+			warnings.append("%s is assigned to an exhausted site" % person.name)
+	for i in Data.SITES.size():
+		if counts[i] > 0 and not game.site_staffed(i, counts) and game.site_open(i):
+			warnings.append("%s needs at least %d people" % [Data.SITES[i].name, Data.SITE_CREW[i][0]])
+	var description = "Staff: %d / %d. Salaries are paid every second, even while idle or investigating; people only age and improve while paid. Off-planet assignments include danger pay. Each site has a minimum and maximum crew." % [game.state.people.size(), game.staff_capacity()]
+	if not warnings.is_empty():
+		description += "\nWARNING: " + "; ".join(warnings) + "."
+	var intro = _card("YOUR CREW", description + "\nPay rises with skill each year of service. Staff who find at least 14x their pay over ten minutes earn a bonus and a temporary performance boost.")
+	if game.has_store("scheduler"):
+		_action(intro, "Scheduler: %s (tap to turn %s)" % ["ON" if game.state.scheduler_on else "OFF", "off" if game.state.scheduler_on else "on"], _toggle_scheduler)
+		_action(intro, "Training rotation: %s" % ("ON" if game.state.training_rotation else "OFF"), _toggle_training_rotation)
+	for person in game.state.people:
+		_person_card(person, counts)
+	var agency = _card("AGENCY", "Hire standard staff with predictable ability. HR candidates (Office tab) vary more and can improve faster.")
+	var full = game.state.people.size() >= game.staff_capacity()
+	for tier in Data.STAFF.size():
+		var info: Dictionary = Data.STAFF[tier]
+		_action(agency, "%s  %s  |  find %.0f%%  |  %s/sec" % [info.title, money(info.hire), info.find * 100, money(info.salary)], _hire_agency.bind(tier), full or game.state.cash < info.hire)
+
+func _person_card(person: Dictionary, counts: Array) -> void:
+	var id = int(person.id)
+	var site_id = int(person.site)
+	var desc = "%s  |  age %.0f, retires at %.0f\nPay %s/sec\nBase: find %.0f%%  |  rare %.0f%%  |  %.1fs/search\nWith bonuses: find %.0f%%  |  rare %.0f%%  |  %.1fs/search" % [person.title, person.age, person.retire_age, money(game.worker_salary(person)), Crew.find_base(person) * 100, Crew.rare_base(person) * 100, Crew.seconds_base(person), game.worker_find_chance(person) * 100, game.worker_rare_chance(person) * 100, game.worker_duration(person)]
+	desc += "\nAssigned: %s" % ("training" if person.training else (Data.SITES[site_id].name if site_id >= 0 else "none"))
+	desc += "\nSkill value bonus: +%.1f%%  |  Mythical find luck: +%.1f%%" % [(game.skill_value_multiplier(person) - 1.0) * 100, (game.mythical_chance(person) / Game.MYTHICAL_CHANCE - 1.0) * 100]
+	if person.boost_left > 0.0:
+		desc += "  |  Bonus boost (%ds left)" % int(ceil(person.boost_left))
+	if person.lunch_left > 0.0:
+		desc += "  |  At lunch (back in %ds)" % int(ceil(person.lunch_left))
+	var selected = id == selected_person
+	if selected:
+		desc += "\n--- DETAILS ---\nRetires in %.1f years  |  experience %.1f years\nPotential: %s\nBonuses earned: %d  |  searches: %d  |  finds: %d  |  value found: %s" % [Crew.years_left(person), person.experience, Crew.potential_label(person) if game.state.aptitude else "unknown (aptitude testing in Office)", int(person.bonuses), int(person.searches), _total_found(person.found), money(person.found_value)]
+		for i in Data.FINDS.size():
+			if person.found[i] > 0:
+				desc += "\n%s: %d" % [Data.FINDS[i].name, int(person.found[i])]
+	var box = _card(person.name, desc)
+	_action(box, "Hide details" if selected else "Details", _select_person.bind(-1 if selected else id))
+	if game.role_active(game.role_index("scheduler")) and game.state.scheduler_on:
+		box.add_child(_label("The scheduler controls this assignment.", 14, Color("#e7bd77")))
+	else:
+		_action(box, "Unassign", _assign.bind(id, -1), site_id == -1 and not person.training)
+		_action(box, "Assign to training", _assign_training.bind(id), person.training)
+		for s in Data.SITES.size():
+			if game.state.sites[s].owned:
+				var full = counts[s] >= Data.SITE_CREW[s][1] and site_id != s
+				_action(box, "Assign to %s (%d/%d)" % [Data.SITES[s].name, counts[s], Data.SITE_CREW[s][1]], _assign.bind(id, s), site_id == s or full)
+	_action(box, "Dismiss " + person.name, _fire.bind(id))
+
+func _total_found(found: Array) -> int:
+	var total = 0
+	for count in found:
+		total += int(count)
+	return total
+
+func _role_status(i: int) -> String:
+	var role: Dictionary = game.state.roles[i]
+	if not role.employed:
+		return "Retired: recruit a replacement"
+	var wage = game.role_wage(i)
+	if game.state.cash < wage:
+		return "Unpaid: cannot afford the wage"
+	if role.eating:
+		return "At lunch (back in %ds)" % int(ceil(role.left))
+	return "Working (next %s in %ds)" % [Data.ROLES[i].task, int(ceil(game.role_interval(i) - role.timer))]
+
+func _office_view() -> void:
+	_card("OFFICE STAFF", "Office staff are hired in the reputation store (Company tab). They are paid every second, including while idle, after your crew; unpaid staff do not work. Speed and lunch upgrades cost reputation, raise wages and reset when the company is sold.")
+	for i in Data.ROLES.size():
+		var info: Dictionary = Data.ROLES[i]
+		var store_id = 0
+		for k in Data.STORE.size():
+			if Data.STORE[k].id == info.id:
+				store_id = k
+		if not game.has_store(info.id):
+			var locked = _card(info.name, "Not hired. " + Data.STORE[store_id].description)
+			_action(locked, "Hire for %d reputation" % Data.STORE[store_id].cost, _buy_store.bind(store_id), game.state.points < Data.STORE[store_id].cost)
+			continue
+		var role: Dictionary = game.state.roles[i]
+		if not role.employed:
+			var vacant = _card(info.name, "Retired. The role licence and upgrades are retained.")
+			_action(vacant, "Recruit replacement for %d reputation" % game.rehire_cost(i), _rehire_role.bind(i), game.state.points < game.rehire_cost(i))
+			continue
+		var details = "Wage %s/sec  |  %s\nAge %.0f, retires at %.0f\nWorks every %.1fs  |  lunch %.1fs" % [money(game.role_wage(i)), _role_status(i), role.age, role.retire_age, game.role_interval(i), game.lunch_length(i)]
+		if info.id == "trainer":
+			details += "\nTraining experience: x%.1f while working." % (2.0 + 0.2 * role.speed)
+		var box = _card(info.name, details)
+		for kind in ["speed", "lunch"]:
+			var label = "Work faster" if kind == "speed" else "Shorter lunch"
+			if role[kind] >= Game.MAX_ROLE_LEVEL:
+				box.add_child(_label("%s: maximum level" % label, 14, Color("#d8ded2")))
+			else:
+				var cost = game.role_upgrade_cost(i, kind)
+				_action(box, "%s, level %d (%d reputation, wage +%d%%)" % [label, int(role[kind]) + 1, cost, 20 if kind == "speed" else 10], _buy_role_upgrade.bind(i, kind), game.state.points < cost)
+	if not game.has_store("hr"):
+		return
+	var options = _card("HR OPTIONS", "Staff: %d / %d. Candidates are refreshed by your HR manager (%s); a candidate who is hired leaves an empty slot until then. People are paid, age and improve at different rates: some start high and rise, some stay low, and some start low and grow." % [game.state.people.size(), game.staff_capacity(), _role_status(game.role_index("hr"))])
+	var hr_retired = not game.role_active(game.role_index("hr"))
+	_action(options, "Refresh candidates now (%s)" % money(game.refresh_cost()), _refresh_candidates, game.state.cash < game.refresh_cost() or not game.role_active(game.role_index("hr")))
+	if game.state.aptitude:
+		options.add_child(_label("Aptitude testing is active: potential is shown.", 14, Color("#d8ded2")))
+	else:
+		_action(options, "Aptitude testing: reveal potential (%s)" % money(Game.APTITUDE_COST), _buy_aptitude, game.state.cash < Game.APTITUDE_COST or hr_retired)
+	if game.state.negotiation < Game.MAX_NEGOTIATION:
+		_action(options, "Salary negotiation: raises %d%% smaller, level %d (%s)" % [15 * (game.state.negotiation + 1), game.state.negotiation + 1, money(game.negotiation_cost())], _buy_negotiation, game.state.cash < game.negotiation_cost() or hr_retired)
+	else:
+		options.add_child(_label("Salary negotiation is at its maximum.", 14, Color("#d8ded2")))
+	if game.state.office < Game.MAX_OFFICE:
+		_action(options, "Larger office: +1 staff (%s)" % money(game.office_cost()), _buy_office, game.state.cash < game.office_cost() or hr_retired)
+	else:
+		options.add_child(_label("The office is at its maximum size.", 14, Color("#d8ded2")))
+	var full = game.state.people.size() >= game.staff_capacity()
+	for candidate in game.state.candidates:
+		var desc = "%s  |  age %.0f, retires at %.0f\nPay %s/sec\nStarts: find %.0f%%  |  rare %.0f%%  |  %.1fs/search\nPotential: %s" % [candidate.title, candidate.age, candidate.retire_age, money(candidate.salary), candidate.start_find * 100, candidate.start_rare * 100, candidate.start_seconds, Crew.potential_label(candidate) if game.state.aptitude else "unknown"]
+		var box = _card(candidate.name, desc)
+		_action(box, "Hire for %s" % money(candidate.hire), _hire_candidate.bind(int(candidate.id)), full or game.state.cash < candidate.hire or not game.role_active(game.role_index("hr")))
+	if game.state.candidates.is_empty():
+		_card("NO CANDIDATES", "Wait for the next round of candidates, or refresh now.")
+
+func _finds_view() -> void:
+	_card("FIND ENCYCLOPEDIA", "Only discovered items appear here. Actual sale values multiply the base value by site yield, market contacts and your share bonus; stored finds keep their discovery-time value.")
+	for i in Data.FINDS.size():
+		if game.state.discovered[i]:
+			var info: Dictionary = Data.FINDS[i]
+			var locations: Array[String] = []
+			for site in Data.SITES:
+				if site.pool in info.pools and site.location not in locations:
+					locations.append(site.location)
+			var desc = "%s  |  Base value %s\nFound on: %s\nCurrent market contacts: +%d%%  |  Shares: +%d%%" % ["Rare" if info.rare else "Common", money(info.value), ", ".join(locations), int(20 * game.state.upgrades[2]), int(round((game.portfolio_multiplier() - 1.0) * 100))]
+			for site_id in Data.SITES.size():
+				if Data.SITES[site_id].pool in info.pools:
+					desc += "\n%s: %s" % [Data.SITES[site_id].name, money(game.find_value(i, site_id))]
+			_card(info.name, desc)
+	for i in Data.MYTHICAL.size():
+		if game.state.mythical_discovered[i]:
+			var info: Dictionary = Data.MYTHICAL[i]
+			_card(info.name, "Mythical find from %s. %s" % [Data.SITES[info.site].name, "Found in this company." if game.state.mythical_found[i] else "Not yet found in this company."])
+
+func _upgrades_view() -> void:
+	var all = _card("BUY ALL", "Buy the cheapest available upgrade repeatedly until no upgrade is affordable.")
+	if game.has_store("buy_all"):
+		var can_buy = false
+		for i in Data.UPGRADES.size():
+			can_buy = can_buy or game.state.cash >= game.upgrade_cost(i)
+		_action(all, "Buy all affordable upgrades", _buy_all_upgrades, not can_buy)
+	else:
+		var id = 3
+		_action(all, "Unlock permanently for %d reputation" % Data.STORE[id].cost, _buy_store.bind(id), game.state.points < Data.STORE[id].cost)
+	for i in Data.UPGRADES.size():
+		var info: Dictionary = Data.UPGRADES[i]
+		var cost = game.upgrade_cost(i)
+		var box = _card(info.name, "%s\nLevel %d" % [info.description, int(game.state.upgrades[i])])
+		_action(box, "Upgrade for %s" % money(cost), _upgrade.bind(i), game.state.cash < cost)
+
+func _company_view() -> void:
+	var reward = game.prestige_reward()
+	var box = _card("SELL THE COMPANY", "Company find sales: %s\nSell for %d reputation. Sites, crew, cash, inventory and upgrades reset; reputation, shares, discoveries and site-completion bonuses remain. Each new company starts with $100 extra." % [money(game.state.earned), reward])
+	if confirming_prestige and reward >= 1:
+		var warning = _label("Sell your company? This resets your company, sites, staff, inventory and upgrades. Your reputation and shares remain.", 15, Color("#e7bd77"))
+		warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		box.add_child(warning)
+		_action(box, "Confirm: sell for %d reputation" % reward, _prestige)
+		_action(box, "Cancel", _confirm_prestige.bind(false))
+	else:
+		_action(box, "Sell company for %d reputation" % reward, _confirm_prestige.bind(true), reward < 1)
+	_card("STOCK MARKET", "Spend reputation on permanent shares. Prices fluctuate over time. Current sale-value bonus: +%d%%." % int((game.portfolio_multiplier() - 1.0) * 100))
+	for i in Data.STOCKS.size():
+		var info: Dictionary = Data.STOCKS[i]
+		var price = game.stock_price(i, Time.get_unix_time_from_system())
+		var description = "Price: %d reputation  |  Owned: %d\nEach share adds %d%% %s." % [price, int(game.state.shares[i]), int(info.bonus * 100), "search speed" if info.effect == "speed" else "sale value"]
+		if game.has_store("analyst"):
+			var last_price = int(game.state.analyst_prices[i])
+			if last_price == 0:
+				description += "\nAnalyst: waiting for the first market review."
+			else:
+				var ratio: float = float(last_price) / info.base
+				description += "\nAnalyst's last review: price %d was %s relative to usual; future prices are not guaranteed." % [last_price, "low" if ratio < 0.9 else ("high" if ratio > 1.1 else "near average")]
+		var stock = _card(info.name, description)
+		_trade_row(stock, "Buy", true, i, [["+1", 1, game.state.points < price], ["+5", 5, game.state.points < price * 5], ["Max", 0, game.state.points < price]])
+		_trade_row(stock, "Sell", false, i, [["-1", 1, game.state.shares[i] < 1], ["-5", 5, game.state.shares[i] < 5], ["All", 0, game.state.shares[i] < 1]])
+	_card("REPUTATION STORE", "Permanent purchases made with reputation. They remain when you sell the company.")
+	for i in Data.STORE.size():
+		var item: Dictionary = Data.STORE[i]
+		var store_box = _card(item.name, item.description)
+		if game.state.store[i]:
+			store_box.add_child(_label("Owned", 15, Color("#9bd48a")))
+		else:
+			_action(store_box, "Buy for %d reputation" % item.cost, _buy_store.bind(i), game.state.points < item.cost)
+func _trade_row(box: VBoxContainer, caption: String, buying: bool, stock_id: int, options: Array) -> void:
+	var row = HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_PASS
+	row.add_theme_constant_override("separation", 4)
+	box.add_child(row)
+	var label = _label(caption, 15, Color("#d8ded2"))
+	label.custom_minimum_size.x = 50
+	row.add_child(label)
+	for option in options:
+		var button = _button(option[0])
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.disabled = option[2]
+		button.pressed.connect(_trade.bind(stock_id, buying, option[1]))
+		row.add_child(button)
+
+func _changed(text: String) -> void:
+	message = game.last_error if save_blocked else text
+	_save()
+	_refresh()
+
+func _sell_inventory() -> void:
+	_changed("Sold stored finds for %s." % money(game.sell_inventory()))
+
+func _busk() -> void:
+	var amount = game.busk()
+	if amount > 0:
+		_changed("A little busking earned %s!" % money(amount))
+
+func _buy_site(i: int) -> void:
+	if game.buy_site(i): _changed("Site purchased.")
+
+func _sell_site(i: int) -> void:
+	if game.sell_site(i): _changed("Site sold; assigned workers are now unassigned.")
+
+func _hire_agency(tier: int) -> void:
+	if game.hire_agency(tier): _changed("Hired. Assign them to a site.")
+
+func _hire_candidate(person_id: int) -> void:
+	if game.hire_candidate(person_id): _changed("Candidate hired. Assign them to a site.")
+
+func _fire(person_id: int) -> void:
+	if game.fire(person_id): _changed("Staff member dismissed.")
+
+func _assign(person_id: int, site_id: int) -> void:
+	if game.assign(person_id, site_id): _changed("Assignment updated.")
+	else: _changed("That site is full.")
+
+func _assign_training(person_id: int) -> void:
+	if game.assign_training(person_id): _changed("Assigned to training.")
+
+func _select_person(person_id: int) -> void:
+	selected_person = person_id
+	_refresh()
+
+func _toggle_scheduler() -> void:
+	game.state.scheduler_on = not game.state.scheduler_on
+	_changed("Scheduler %s." % ("on" if game.state.scheduler_on else "off"))
+
+func _toggle_training_rotation() -> void:
+	game.state.training_rotation = not game.state.training_rotation
+	_changed("Training rotation %s." % ("on" if game.state.training_rotation else "off"))
+
+func _buy_store(i: int) -> void:
+	if game.buy_store(i): _changed("%s purchased." % Data.STORE[i].name)
+
+func _buy_role_upgrade(i: int, kind: String) -> void:
+	if game.buy_role_upgrade(i, kind): _changed("%s upgraded." % Data.ROLES[i].name)
+
+func _rehire_role(i: int) -> void:
+	if game.rehire_role(i): _changed("%s replacement hired." % Data.ROLES[i].name)
+
+func _refresh_candidates() -> void:
+	if game.buy_refresh(): _changed("New candidates have arrived.")
+
+func _buy_negotiation() -> void:
+	if game.buy_negotiation(): _changed("Salary negotiation improved.")
+
+func _buy_aptitude() -> void:
+	if game.buy_aptitude(): _changed("Aptitude testing complete.")
+
+func _buy_office() -> void:
+	if game.buy_office(): _changed("The office has been expanded.")
+
+func _upgrade(i: int) -> void:
+	if game.buy_upgrade(i): _changed("Upgrade purchased.")
+
+func _buy_all_upgrades() -> void:
+	var count = game.buy_all_upgrades()
+	_changed("Purchased %d upgrades." % count)
+
+func _confirm_prestige(confirming: bool = true) -> void:
+	confirming_prestige = confirming
+	_refresh()
+
+func _prestige() -> void:
+	confirming_prestige = false
+	if game.prestige(): _changed("Company sold! Your new venture is ready.")
+	else: _refresh()
+
+func _trade(i: int, buying: bool, quantity: int = 1) -> void:
+	if game.trade_stock(i, buying, Time.get_unix_time_from_system(), quantity):
+		_changed("Share %s." % ("purchased" if buying else "sold"))
+	else:
+		_changed("Trade could not be completed; the price may have changed.")
+
+func money(value: float) -> String:
+	return ("-$%.2f" % absf(value)) if value < 0 else ("$%.2f" % value)
+
+func _queue_offline_report(report: Dictionary) -> void:
+	var text = "Away for %.0f seconds. Searches: %d. Payroll: %s. Site completion bonuses: %s.\n%s" % [report.seconds, report.searches, money(report.payroll), money(report.bonus), "Your Seller may have sold finds while you were away." if game.has_store("seller") and game.has_store("seller_offline") else "Finds are stored for manual sale while you are away."]
+	var found = false
+	for i in Data.FINDS.size():
+		if report.finds[i] > 0:
+			text += "\n%s: %d" % [Data.FINDS[i].name, report.finds[i]]
+			found = true
+	if report.human_finds > 0:
+		text += "\nHuman remains: %d" % report.human_finds
+		found = true
+	if report.retired > 0:
+		text += "\nStaff retired while you were away: %d (certificates follow)." % report.retired
+	if not report.office_retired.is_empty():
+		text += "\nOffice staff retired: " + ", ".join(report.office_retired)
+	if not report.mythical.is_empty():
+		text += "\nMythical finds: %d." % report.mythical.size()
+		found = true
+	if not found:
+		text += "\nNo finds this time."
+	offline_messages.append(text)
+
+func _show_next_notice() -> void:
+	if notice_open:
+		return
+	var kind = ""
+	var title = ""
+	var text = ""
+	if not offline_messages.is_empty():
+		kind = "offline"
+		title = "Welcome back!"
+		text = offline_messages.pop_front()
+	elif not game.state.retirements.is_empty():
+		kind = "retirement"
+		var entry: Dictionary = game.state.retirements[0]
+		title = "Retirement party!"
+		text = _certificate_text(entry)
+	elif not game.state.pending_discoveries.is_empty():
+		var id = int(game.state.pending_discoveries[0])
+		kind = "discovery"
+		title = "New discovery!"
+		text = "You have found %s!\nBase value: %s" % [Data.FINDS[id].name, money(Data.FINDS[id].value)]
+	elif not game.state.pending_mythical.is_empty():
+		var id = int(game.state.pending_mythical[0])
+		kind = "mythical"
+		title = "A mythical discovery!"
+		text = "You have found %s!\nBase value: %s" % [Data.MYTHICAL[id].name, money(Data.MYTHICAL[id].value)]
+	else:
+		return
+	for child in notice_content.get_children():
+		notice_content.remove_child(child)
+		child.queue_free()
+	notice_content.add_child(_label(title, 19, Color("#f4dfaa")))
+	if kind == "discovery":
+		notice_content.add_child(Banner.new())
+	var details = ScrollContainer.new()
+	details.custom_minimum_size.y = 56 if kind == "discovery" else 150
+	details.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	notice_content.add_child(details)
+	var label = _label(text, 14, Color("#d8ded2"))
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	if kind == "retirement":
+		# A framed certificate.
+		var frame = PanelContainer.new()
+		var style = StyleBoxFlat.new()
+		style.bg_color = Color("#f2e4bb")
+		style.border_color = Color("#b3915b")
+		style.set_border_width_all(4)
+		style.set_content_margin_all(10)
+		frame.add_theme_stylebox_override("panel", style)
+		frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		label.add_theme_color_override("font_color", Color("#3b2f1c"))
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		frame.add_child(label)
+		details.add_child(frame)
+	else:
+		details.add_child(label)
+	_action(notice_content, "OK", _confirm_notice.bind(kind))
+	notice_open = true
+	notice_panel.visible = true
+
+func _certificate_text(entry: Dictionary) -> String:
+	var text = "CERTIFICATE OF SERVICE\n\nAwarded to %s, %s\nretiring at age %.0f after %.1f years of paid service.\n\nSearches: %d\nFinds: %d\nValue of finds: %s" % [entry.name, entry.title, entry.age, entry.years, int(entry.searches), _total_found(entry.found), money(entry.value)]
+	var items: Array[String] = []
+	for i in Data.FINDS.size():
+		if entry.found[i] > 0:
+			items.append("%s: %d" % [Data.FINDS[i].name, int(entry.found[i])])
+	if not items.is_empty():
+		text += "\n\n" + "\n".join(items)
+	return text + "\n\nThank you, and enjoy your retirement!"
+
+func _confirm_notice(kind: String) -> void:
+	if kind == "discovery":
+		game.state.pending_discoveries.pop_front()
+		_save()
+	elif kind == "mythical":
+		game.state.pending_mythical.pop_front()
+		_save()
+	elif kind == "retirement":
+		game.state.retirements.pop_front()
+		_save()
+	notice_open = false
+	notice_panel.visible = false
