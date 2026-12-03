@@ -4,7 +4,7 @@ const Data = preload("res://scripts/game_data.gd")
 const Crew = preload("res://scripts/crew.gd")
 const SAVE_PATH = "user://bone_idle_save.json"
 const RESTORE_PATH = "user://bone_idle_restore.tmp"
-const SAVE_VERSION = 9
+const SAVE_VERSION = 11
 const LEGACY_STORE_COUNT = 2
 const ROLE_WORK_SECONDS = 240.0
 const LUNCH_SECONDS = 60.0
@@ -28,8 +28,9 @@ const APTITUDE_COST = 500.0
 const MAX_RETIREMENTS = 20
 const REFRESH_DECAY_SECONDS = 600.0
 const MYTHICAL_CHANCE = 1.0 / 500000.0
+const AUTOMATION_DELAY = 60.0
 # These survive selling the company.
-const PERSISTENT_KEYS = ["store", "scheduler_on", "retirements", "discovered", "pending_discoveries", "completed_sites", "mythical_discovered", "pending_mythical", "training_rotation"]
+const PERSISTENT_KEYS = ["store", "scheduler_on", "retirements", "discovered", "pending_discoveries", "completed_sites", "mythical_discovered", "pending_mythical", "training_rotation", "share_costs", "unknown_shares", "number_format", "auto_hire_on", "auto_replace_on", "property_automation_on", "property_development_on"]
 
 var rng = RandomNumberGenerator.new()
 var state: Dictionary
@@ -39,6 +40,8 @@ var _role_acted = false
 var offline_report: Dictionary = {}
 var trainer_working = false
 var acting_role = -1
+var simulation_time = 0.0
+var automation_message = ""
 
 func _init() -> void:
 	rng.randomize()
@@ -51,6 +54,8 @@ func new_game(points: int = 0, shares: Array = [0, 0, 0], companies: int = 0) ->
 		"earned": 0.0,
 		"points": points,
 		"shares": shares.duplicate(),
+		"share_costs": [0.0, 0.0, 0.0],
+		"unknown_shares": shares.duplicate(),
 		"companies": companies,
 		"sites": [],
 		"people": [],
@@ -62,6 +67,13 @@ func new_game(points: int = 0, shares: Array = [0, 0, 0], companies: int = 0) ->
 		"office": 0,
 		"store": [],
 		"scheduler_on": true,
+		"number_format": "full",
+		"auto_hire_on": true,
+		"auto_replace_on": true,
+		"property_automation_on": true,
+		"property_development_on": true,
+		"hr_plan": {},
+		"property_plan": {},
 		"retirements": [],
 		"inventory": [],
 		"discovered": [],
@@ -69,6 +81,7 @@ func new_game(points: int = 0, shares: Array = [0, 0, 0], companies: int = 0) ->
 		"completed_sites": [],
 		"replacement_sites": [],
 		"analyst_prices": [0, 0, 0],
+		"analyst_previous_prices": [0, 0, 0],
 		"mythical_found": [],
 		"mythical_discovered": [],
 		"mythical_inventory": [],
@@ -157,6 +170,10 @@ func load_game(path: String = SAVE_PATH) -> bool:
 		_migrate_v7()
 	if state.version == 8:
 		_migrate_v8()
+	if state.version == 9:
+		_migrate_v9()
+	if state.version == 10:
+		_migrate_v10()
 	last_error = ""
 	return true
 
@@ -353,6 +370,27 @@ func _migrate_v8() -> void:
 	state.refresh_decay = 0.0
 	state.training_rotation = false
 	state.rotation_round = 0
+	state.version = 9
+
+func _migrate_v9() -> void:
+	state.share_costs = []
+	state.unknown_shares = state.shares.duplicate()
+	state.analyst_previous_prices = []
+	for _stock in Data.STOCKS:
+		state.share_costs.append(0.0)
+		state.analyst_previous_prices.append(0)
+	state.version = 10
+
+func _migrate_v10() -> void:
+	while state.store.size() < Data.STORE.size():
+		state.store.append(false)
+	state.number_format = "full"
+	state.auto_hire_on = true
+	state.auto_replace_on = true
+	state.property_automation_on = true
+	state.property_development_on = true
+	state.hr_plan = {}
+	state.property_plan = {}
 	state.version = SAVE_VERSION
 
 func _valid_save(data: Variant) -> bool:
@@ -449,7 +487,35 @@ func _valid_save(data: Variant) -> bool:
 			pending_mythical[int(id)] = true
 		if not _whole(data.get("refresh_level"), 0, 400) or not _number(data.get("refresh_decay"), 0, REFRESH_DECAY_SECONDS) or not data.get("training_rotation") is bool or not _whole(data.get("rotation_round"), 0, 1e9):
 			return false
+	if data.version >= 10:
+		for key in ["share_costs", "unknown_shares", "analyst_previous_prices"]:
+			if not data.get(key) is Array or data[key].size() != Data.STOCKS.size():
+				return false
+		for i in Data.STOCKS.size():
+			if not _number(data.share_costs[i], 0, INF) or not _whole(data.unknown_shares[i], 0, data.shares[i]) or not _whole(data.analyst_previous_prices[i], 0, 1e9):
+				return false
+			if data.shares[i] == data.unknown_shares[i] and data.share_costs[i] != 0:
+				return false
+	if data.version >= 11:
+		if data.get("number_format") not in ["full", "abbreviated", "scientific"]:
+			return false
+		for key in ["auto_hire_on", "auto_replace_on", "property_automation_on", "property_development_on"]:
+			if not data.get(key) is bool:
+				return false
+		if not _valid_automation_plan(data.get("hr_plan"), true) or not _valid_automation_plan(data.get("property_plan"), false):
+			return false
 	return true
+
+func _valid_automation_plan(plan: Variant, hr: bool) -> bool:
+	if not plan is Dictionary:
+		return false
+	if plan.is_empty():
+		return true
+	if not _number(plan.get("remaining"), 0, AUTOMATION_DELAY):
+		return false
+	if hr:
+		return plan.get("kind") in ["hire", "replace"] and _whole(plan.get("candidate"), 1, 1e9) and _whole(plan.get("person"), -1, 1e9) and ((plan.kind == "hire" and plan.person == -1) or (plan.kind == "replace" and plan.person >= 1))
+	return plan.get("kind") in ["replacement", "new"] and _whole(plan.get("site"), 0, Data.SITES.size() - 1)
 
 func _number(value: Variant, low: float, high: float) -> bool:
 	return (value is int or value is float) and is_finite(value) and value >= low and value <= high
@@ -500,7 +566,7 @@ func _valid_crew(data: Dictionary) -> bool:
 		return false
 	if (data.version >= 7 and not _whole(data.get("negotiation"), 0, MAX_NEGOTIATION)) or not data.get("aptitude") is bool or not data.get("scheduler_on") is bool:
 		return false
-	if not data.get("store") is Array or data.store.size() != (Data.STORE.size() if data.version >= 9 else (8 if data.version == 8 else (3 if data.version >= 5 else LEGACY_STORE_COUNT))):
+	if not data.get("store") is Array or data.store.size() != (Data.STORE.size() if data.version >= 11 else (11 if data.version >= 9 else (8 if data.version == 8 else (3 if data.version >= 5 else LEGACY_STORE_COUNT)))):
 		return false
 	if data.version >= 5 and not _valid_roles(data.get("roles"), data.version):
 		return false
@@ -548,7 +614,7 @@ func offline_seconds(elapsed: float) -> float:
 	return maxf(elapsed, 0.0)
 
 func advance_offline(seconds: float) -> Dictionary:
-	offline_report = {"seconds": maxf(seconds, 0.0), "payroll": 0.0, "searches": 0, "human_finds": 0, "bonus": 0.0, "retired": 0, "office_retired": [], "finds": [], "mythical": []}
+	offline_report = {"seconds": maxf(seconds, 0.0), "payroll": 0.0, "searches": 0, "human_finds": 0, "bonus": 0.0, "retired": 0, "office_retired": [], "finds": [], "mythical": [], "automation": [], "automation_total": 0}
 	offline_report.finds.resize(Data.FINDS.size())
 	offline_report.finds.fill(0)
 	advance(seconds, true)
@@ -560,6 +626,7 @@ func advance(seconds: float, offline: bool = false) -> void:
 	state.tick_fraction += maxf(seconds, 0.0)
 	var ticks = int(state.tick_fraction)
 	state.tick_fraction -= ticks
+	simulation_time = Time.get_unix_time_from_system() - ticks
 	# Once a round of office work changes nothing, further idle chunks can skip ahead.
 	var settled = false
 	while ticks > 0:
@@ -572,6 +639,7 @@ func advance(seconds: float, offline: bool = false) -> void:
 			_role_changed = false
 			_role_acted = false
 			_pay_idle(chunk)
+			simulation_time += chunk
 			_advance_roles(chunk, offline)
 			_decay_refresh(chunk)
 			var retired = _retire_due()
@@ -579,6 +647,7 @@ func advance(seconds: float, offline: bool = false) -> void:
 			ticks -= chunk
 			continue
 		settled = false
+		simulation_time += 1
 		_tick(offline)
 		ticks -= 1
 
@@ -794,8 +863,12 @@ func _advance_role(i: int, ticks: int) -> void:
 			acting_role = i
 			_role_act(i)
 			acting_role = -1
-		if Data.ROLES[i].id == "hr" and has_store("auto_hire"):
-			_auto_hire_candidate()
+		if Data.ROLES[i].id == "hr":
+			_step_hr_automation(step)
+		elif Data.ROLES[i].id == "property":
+			acting_role = i
+			_step_property_automation(step)
+			acting_role = -1
 		if role.clock >= ROLE_WORK_SECONDS - 1e-9:
 			role.eating = true
 			role.left = lunch_length(i)
@@ -819,11 +892,10 @@ func _role_act(i: int) -> void:
 			state.rotation_round = (int(state.rotation_round) + 1) % 30000000
 			_schedule()
 		"property":
-			if has_store("property_automation"):
+			if has_store("property_automation") and state.property_automation_on:
 				_manage_properties()
 		"analyst":
-			for stock in Data.STOCKS.size():
-				state.analyst_prices[stock] = stock_price(stock, Time.get_unix_time_from_system())
+			_review_market(simulation_time)
 
 func _manage_properties() -> void:
 	for i in Data.SITES.size():
@@ -832,8 +904,40 @@ func _manage_properties() -> void:
 			if sell_site(i):
 				state.replacement_sites[i] = true
 				_role_changed = true
-		if state.replacement_sites[i] and buy_site(i):
+				_report_automation("Property manager sold exhausted %s." % Data.SITES[i].name)
+
+func _property_plan_valid(plan: Dictionary) -> bool:
+	if plan.is_empty():
+		return false
+	var i = int(plan.site)
+	if state.sites[i].owned or state.earned < Data.SITES[i].unlock or state.cash < site_buy_price(i):
+		return false
+	if plan.kind == "replacement":
+		return has_store("property_automation") and state.property_automation_on and state.replacement_sites[i]
+	return has_store("property_development") and state.property_development_on and not state.replacement_sites[i]
+
+func _step_property_automation(seconds: int) -> void:
+	if not _property_plan_valid(state.property_plan):
+		state.property_plan = {}
+		for i in Data.SITES.size():
+			var plan = {"kind": "replacement", "site": i, "remaining": AUTOMATION_DELAY}
+			if _property_plan_valid(plan):
+				state.property_plan = plan
+				return
+		for i in range(Data.SITES.size() - 1, -1, -1):
+			var plan = {"kind": "new", "site": i, "remaining": AUTOMATION_DELAY}
+			if _property_plan_valid(plan):
+				state.property_plan = plan
+				return
+	if state.property_plan.is_empty():
+		return
+	state.property_plan.remaining = maxf(0.0, state.property_plan.remaining - seconds)
+	if state.property_plan.remaining <= 0:
+		var i = int(state.property_plan.site)
+		if buy_site(i):
+			_report_automation("Property manager bought %s." % Data.SITES[i].name)
 			_role_changed = true
+		state.property_plan = {}
 
 func _retire_due() -> int:
 	var retired = 0
@@ -857,7 +961,7 @@ func _schedule() -> void:
 		return
 	var open = []
 	for i in Data.SITES.size():
-		if site_open(i):
+		if site_open(i) and state.sites[i].investigation <= 0.0:
 			open.append(i)
 	open.sort_custom(func(a, b): return Data.SITES[a].quality > Data.SITES[b].quality)
 	var pool = state.people.duplicate()
@@ -1154,15 +1258,99 @@ func _decay_refresh(seconds: float) -> void:
 	if state.refresh_level == 0:
 		state.refresh_decay = 0.0
 
-func _auto_hire_candidate() -> void:
-	if state.people.size() >= staff_capacity():
-		return
-	var best: Dictionary = {}
+func _dig_staff_target() -> int:
+	var total = 0
+	for i in Data.SITES.size():
+		if site_open(i):
+			total += Data.SITE_CREW[i][1]
+	return mini(total, staff_capacity())
+
+func _hr_needs_hire() -> bool:
+	var available = 0
+	for person in state.people:
+		if not person.training:
+			available += 1
+	return state.people.size() < staff_capacity() and available < _dig_staff_target()
+
+func _hr_hiring_enabled() -> bool:
+	return has_store("auto_hire") and state.auto_hire_on and _hr_needs_hire()
+
+func _find_candidate(person_id: int) -> Dictionary:
 	for candidate in state.candidates:
-		if candidate.hire <= state.cash and (best.is_empty() or Crew.score(candidate) > Crew.score(best)):
-			best = candidate
-	if not best.is_empty() and hire_candidate(int(best.id)):
+		if int(candidate.id) == person_id:
+			return candidate
+	return {}
+
+func _hr_plan_valid(plan: Dictionary) -> bool:
+	if plan.is_empty():
+		return false
+	var candidate = _find_candidate(int(plan.candidate))
+	if candidate.is_empty() or candidate.hire > state.cash:
+		return false
+	var target = _dig_staff_target()
+	if plan.kind == "hire":
+		return _hr_hiring_enabled()
+	var person = find_person(int(plan.person))
+	return has_store("auto_replace") and state.auto_replace_on and target > 0 and not _hr_hiring_enabled() and not person.is_empty() and not person.training and person.age < person.retire_age and candidate.hire <= state.cash * 0.5 and Crew.score(candidate) >= 1.5 * Crew.score(person)
+
+func _step_hr_automation(seconds: int) -> void:
+	if not _hr_plan_valid(state.hr_plan):
+		state.hr_plan = {}
+		var target = _dig_staff_target()
+		var weakest: Dictionary = {}
+		if target > 0 and not _hr_hiring_enabled():
+			for person in state.people:
+				if not person.training and person.age < person.retire_age and (weakest.is_empty() or Crew.score(person) < Crew.score(weakest)):
+					weakest = person
+		var best: Dictionary = {}
+		var kind = "replace" if not weakest.is_empty() else "hire"
+		for candidate in state.candidates:
+			var plan = {"kind": kind, "candidate": candidate.id, "person": weakest.id if kind == "replace" else -1, "remaining": AUTOMATION_DELAY}
+			if _hr_plan_valid(plan) and (best.is_empty() or Crew.score(candidate) > Crew.score(best)):
+				best = candidate
+		if not best.is_empty():
+			state.hr_plan = {"kind": kind, "candidate": best.id, "person": weakest.id if kind == "replace" else -1, "remaining": AUTOMATION_DELAY}
+		return
+	state.hr_plan.remaining = maxf(0.0, state.hr_plan.remaining - seconds)
+	if state.hr_plan.remaining > 0:
+		return
+	var candidate = _find_candidate(int(state.hr_plan.candidate))
+	if state.hr_plan.kind == "hire":
+		var name: String = candidate.name
+		if hire_candidate(int(candidate.id)):
+			_assign_automatic_hire(candidate)
+			_report_automation("HR hired %s." % name)
+			_role_changed = true
+	else:
+		var person = find_person(int(state.hr_plan.person))
+		var old_name: String = person.name
+		var new_name: String = candidate.name
+		state.cash -= candidate.hire
+		state.candidates.erase(candidate)
+		candidate.erase("hire")
+		candidate.site = person.site
+		candidate.training = person.training
+		state.people[state.people.find(person)] = candidate
+		_report_automation("HR replaced %s with %s." % [old_name, new_name])
 		_role_changed = true
+	state.hr_plan = {}
+
+func _assign_automatic_hire(person: Dictionary) -> void:
+	var best = -1
+	var counts = crew_counts()
+	for i in Data.SITES.size():
+		if site_open(i) and state.sites[i].investigation <= 0 and counts[i] < Data.SITE_CREW[i][1] and (best < 0 or Data.SITES[i].quality > Data.SITES[best].quality):
+			best = i
+	if best >= 0:
+		assign(int(person.id), best)
+
+func _report_automation(text: String) -> void:
+	if offline_report.is_empty():
+		automation_message = text
+	else:
+		offline_report.automation_total += 1
+		if offline_report.automation.size() < 30:
+			offline_report.automation.append(text)
 
 func rehire_cost(i: int) -> int:
 	for item in Data.STORE:
@@ -1311,6 +1499,11 @@ func busk() -> int:
 func stock_price(i: int, timestamp: float) -> int:
 	return maxi(1, int(round(Data.STOCKS[i].base * (1.0 + 0.35 * sin(timestamp / 300.0 + i * 2.0)))))
 
+func _review_market(timestamp: float) -> void:
+	for i in Data.STOCKS.size():
+		state.analyst_previous_prices[i] = state.analyst_prices[i]
+		state.analyst_prices[i] = stock_price(i, timestamp)
+
 func trade_stock(i: int, buying: bool, timestamp: float, quantity: int = 1) -> bool:
 	if i < 0 or i >= Data.STOCKS.size():
 		return false
@@ -1324,9 +1517,19 @@ func trade_stock(i: int, buying: bool, timestamp: float, quantity: int = 1) -> b
 			return false
 		state.points -= price * quantity
 		state.shares[i] += quantity
+		state.share_costs[i] += price * quantity
 	else:
 		if state.shares[i] < quantity:
 			return false
+		var unknown_sold = mini(quantity, int(state.unknown_shares[i]))
+		var known_sold = quantity - unknown_sold
+		var known_owned = int(state.shares[i]) - int(state.unknown_shares[i])
+		if known_sold > 0:
+			if known_sold == known_owned:
+				state.share_costs[i] = 0.0
+			else:
+				state.share_costs[i] *= float(known_owned - known_sold) / known_owned
+		state.unknown_shares[i] -= unknown_sold
 		state.shares[i] -= quantity
 		state.points += price * quantity
 	return true

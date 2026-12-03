@@ -29,6 +29,8 @@ func _initialize() -> void:
 	test_training_and_retirement()
 	test_recruitment_and_refresh()
 	test_mythical_and_property()
+	test_market_accounting()
+	test_delayed_automation()
 	if failures == 0:
 		print("All Bone Idle tests passed.")
 	quit(1 if failures else 0)
@@ -224,6 +226,42 @@ func test_prestige_and_market() -> void:
 	game.prestige()
 	check(game.state.discovered[0] and game.state.pending_discoveries == [0] and game.state.completed_sites[0], "discoveries and completion persist across companies")
 
+func test_market_accounting() -> void:
+	var game = Game.new()
+	game.state.points = 100
+	var high_time = (asin(0.4) - 4.0 + TAU) * 300.0
+	var low_time = (PI - 4.0 + TAU) * 300.0
+	check(game.stock_price(2, high_time) == 6 and game.stock_price(2, low_time) == 5, "test prices represent a fall from six to five")
+	check(game.trade_stock(2, true, high_time, 2) and game.state.share_costs[2] == 12, "purchases record their reputation cost")
+	game._review_market(high_time)
+	check(game.state.analyst_previous_prices[2] == 0, "first review has no previous price")
+	game._review_market(low_time)
+	check(game.state.analyst_previous_prices[2] == 6 and game.state.analyst_prices[2] == 5, "analyst records movement between reviews")
+	check(game.trade_stock(2, true, low_time, 2) and game.state.share_costs[2] == 22, "purchases at different prices accumulate their cost")
+	check(game.trade_stock(2, false, low_time, 1) and is_equal_approx(game.state.share_costs[2], 16.5), "partial sale preserves average purchase cost")
+	var round_trip = JSON.parse_string(JSON.stringify(game.state))
+	check(game._valid_save(round_trip) and is_equal_approx(round_trip.share_costs[2], 16.5), "fractional average cost survives save validation")
+	game.state.earned = 1000
+	check(game.prestige() and is_equal_approx(game.state.share_costs[2], 16.5) and game.state.shares[2] == 3, "purchase costs survive selling a company")
+	check(game.trade_stock(2, false, high_time, 0) and game.state.share_costs[2] == 0, "selling all shares clears their cost")
+	game.state.shares[2] = 3
+	game.state.unknown_shares[2] = 3
+	check(game.trade_stock(2, true, high_time, 2), "new shares can be bought alongside older unknown-cost shares")
+	check(game.trade_stock(2, false, low_time, 4) and game.state.unknown_shares[2] == 0 and game.state.shares[2] == 1 and game.state.share_costs[2] == 6, "sales use unknown-cost shares first and retain the known average")
+	var bad = JSON.parse_string(JSON.stringify(game.state))
+	bad.unknown_shares[2] = 2
+	check(not game._valid_save(bad), "unknown shares cannot exceed total holdings")
+	var offline = Game.new()
+	offline.state.points = 20
+	offline.buy_store(7)
+	offline.state.people[0].site = -1
+	offline.state.cash = 1000
+	var started = Time.get_unix_time_from_system()
+	offline.advance_offline(500)
+	var finished = Time.get_unix_time_from_system()
+	for i in Data.STOCKS.size():
+		check(offline.state.analyst_previous_prices[i] in [offline.stock_price(i, started - 80), offline.stock_price(i, finished - 80)] and offline.state.analyst_prices[i] in [offline.stock_price(i, started - 20), offline.stock_price(i, finished - 20)], "offline analyst reviews use their simulated timestamps")
+
 func test_bulk_upgrades() -> void:
 	var game = Game.new()
 	game.state.cash = 700
@@ -297,7 +335,11 @@ func test_new_progression() -> void:
 	check(game.state.sites[0].owned and not game.state.replacement_sites[0], "manager respects investigations")
 	game.state.sites[0].investigation = 0
 	game._manage_properties()
-	check(game.state.sites[0].owned and game.state.sites[0].searched == 0 and game.state.people[0].site == -1, "manager replaces an exhausted site and unassigns its crew")
+	check(not game.state.sites[0].owned and game.state.replacement_sites[0] and game.state.people[0].site == -1, "manager sells an exhausted site and unassigns its crew")
+	game.buy_store(10)
+	game._step_property_automation(1)
+	game._step_property_automation(60)
+	check(game.state.sites[0].owned and game.state.sites[0].searched == 0, "manager replaces an exhausted site after a warning")
 	game.state.sites[1].owned = true
 	game.state.sites[1].searched = Data.SITES[1].searches
 	game.state.earned = 700
@@ -305,7 +347,8 @@ func test_new_progression() -> void:
 	game._manage_properties()
 	check(not game.state.sites[1].owned and game.state.replacement_sites[1], "manager tracks unaffordable replacement")
 	game.state.cash = 550
-	game._manage_properties()
+	game._step_property_automation(1)
+	game._step_property_automation(60)
 	check(game.state.sites[1].owned and not game.state.replacement_sites[1], "manager buys pending replacement when affordable")
 	game = Game.new()
 	game.state.points = 200
@@ -320,7 +363,7 @@ func test_new_progression() -> void:
 	game.state.people[0].site = -1
 	game.state.inventory[0] = 100
 	game.state.sites[0].searched = Data.SITES[0].searches
-	game.advance_offline(60)
+	game.advance_offline(100)
 	check(game.state.inventory[0] == 0 and game.state.earned == 100 and game.state.sites[0].searched == 0, "offline seller and manager perform their jobs")
 	var online = Game.new()
 	var offline = Game.new()
@@ -413,7 +456,9 @@ func test_recruitment_and_refresh() -> void:
 			best = candidate
 	var best_id = int(best.id)
 	game.advance(1)
-	check(not game.find_person(best_id).is_empty(), "HR automatically hires the best affordable candidate")
+	check(game.find_person(best_id).is_empty() and game.state.hr_plan.candidate == best_id, "HR announces the best affordable candidate before hiring")
+	game.advance(60)
+	check(not game.find_person(best_id).is_empty(), "HR hires the best affordable candidate after the warning")
 	var hr = game.role_index("hr")
 	game.state.roles[hr].employed = false
 	var count = game.state.people.size()
@@ -463,6 +508,165 @@ func test_mythical_and_property() -> void:
 	check(is_equal_approx(game.site_buy_price(1), price), "retired property manager provides no discount")
 	game.state.companies = 3
 	check(is_equal_approx(game.site_base_price(1), 2 * price), "property prices scale with square root of companies sold")
+
+func test_delayed_automation() -> void:
+	var scheduler = Game.new()
+	scheduler.state.sites[1].owned = true
+	scheduler.state.sites[1].investigation = 45
+	scheduler.state.people[0].site = 1
+	scheduler._schedule()
+	check(scheduler.state.people[0].site == 0, "scheduler moves crew away from a police investigation")
+	scheduler.state.sites[1].investigation = 0
+	scheduler._schedule()
+	check(scheduler.state.people[0].site == 1, "scheduler reconsiders a site after the investigation")
+
+	var game = Game.new()
+	game.state.points = 100
+	game.buy_store(0)
+	game.buy_store(9)
+	game.state.cash = 10000
+	game.state.people[0].site = -1
+	var candidate = Crew.make_person(game.state.next_person_id, "Candidate", 1, 1.0, 0.3, 25, 65)
+	candidate.hire = 100
+	game.state.next_person_id += 1
+	game.state.candidates = [candidate]
+	game.advance(1)
+	check(game.state.hr_plan.remaining == 60 and game.state.people.size() == 1, "recruitment plan gives a full warning")
+	game.advance(59)
+	check(game.state.people.size() == 1 and game.state.hr_plan.remaining == 1, "recruitment does not act early")
+	check(game._valid_save(JSON.parse_string(JSON.stringify(game.state))), "pending recruitment survives save validation")
+	game.advance(1)
+	check(game.state.people.size() == 2 and game.state.people[1].site == 0, "HR hires and assigns a dig worker after the warning")
+	var extra = Crew.make_person(game.state.next_person_id, "Extra", 1, 1.0, 0.3, 25, 65)
+	extra.hire = 100
+	game.state.next_person_id += 1
+	game.state.candidates = [extra]
+	game.advance(100)
+	check(game.state.people.size() == 2 and game.state.hr_plan.is_empty(), "HR does not hire beyond available dig slots")
+	game.state.people[1].training = true
+	game.state.people[1].site = -1
+	game.advance(1)
+	check(game.state.hr_plan.kind == "hire", "training crew do not fill dig vacancies")
+
+	var replacement = Game.new()
+	replacement.state.points = 100
+	replacement.buy_store(0)
+	replacement.buy_store(11)
+	replacement.state.cash = 1000
+	replacement.hire_agency(0)
+	replacement.assign(int(replacement.state.people[1].id), 0)
+	var prospect = Crew.make_person(replacement.state.next_person_id, "Prospector", 2, 1.0, 0.3, 25, 65)
+	prospect.hire = 600
+	replacement.state.next_person_id += 1
+	replacement.state.candidates = [prospect]
+	replacement.advance(1)
+	check(replacement.state.hr_plan.is_empty(), "replacement requires at least half the cash to remain")
+	replacement.state.cash = 1500
+	var comparable = Crew.make_person(replacement.state.next_person_id, "Similar", 0, 1.0, 0.3, 25, 65)
+	comparable.hire = 100
+	replacement.state.next_person_id += 1
+	replacement.state.candidates = [comparable]
+	replacement.advance(1)
+	check(replacement.state.hr_plan.is_empty(), "replacement requires a 50 percent improvement")
+	replacement.state.candidates = [prospect]
+	replacement.advance(1)
+	check(replacement.state.hr_plan.kind == "replace" and replacement.state.people.size() == 2, "substantially better candidate is proposed")
+	var old_id = int(replacement.state.hr_plan.person)
+	replacement.state.roles[replacement.role_index("hr")].eating = true
+	replacement.state.roles[replacement.role_index("hr")].left = 10
+	replacement.advance(10)
+	check(replacement.state.hr_plan.remaining == 60 and not replacement.find_person(old_id).is_empty(), "replacement warning pauses during HR lunch")
+	replacement.advance(59)
+	check(not replacement.find_person(old_id).is_empty(), "replacement waits for the full warning")
+	replacement.advance(1)
+	check(replacement.find_person(old_id).is_empty() and not replacement.find_person(int(prospect.id)).is_empty() and replacement.find_person(int(prospect.id)).site == 0, "replacement preserves the dig assignment")
+	check(replacement.automation_message.contains("replaced"), "automatic replacement is reported")
+	var saved = JSON.parse_string(JSON.stringify(replacement.state))
+	check(replacement._valid_save(saved), "replacement preserves a valid save")
+	var independently = Game.new()
+	independently.state.points = 100
+	independently.buy_store(0)
+	independently.buy_store(11)
+	independently.state.cash = 10000
+	var better = Crew.make_person(independently.state.next_person_id, "Better", 2, 1.0, 0.3, 25, 65)
+	better.hire = 100
+	independently.state.next_person_id += 1
+	independently.state.candidates = [better]
+	independently.advance(1)
+	check(independently.state.hr_plan.kind == "replace", "replacement works independently of the recruitment licence")
+
+	var cancelled = Game.new()
+	cancelled.state.points = 100
+	cancelled.buy_store(0)
+	cancelled.buy_store(9)
+	cancelled.state.cash = 10000
+	cancelled.advance(1)
+	var planned = int(cancelled.state.hr_plan.candidate)
+	check(cancelled.hire_candidate(planned), "player can hire the planned candidate manually")
+	cancelled.advance(61)
+	check(cancelled.state.people.size() == 2, "manual intervention prevents the planned duplicate hire")
+	var paused = Game.new()
+	paused.state.points = 100
+	paused.buy_store(0)
+	paused.buy_store(9)
+	paused.state.cash = 10000
+	paused.advance(1)
+	paused.state.cash = 0
+	paused.advance_offline(100)
+	check(paused.state.hr_plan.remaining == 60 and paused.state.people.size() == 1, "an unpaid HR plan pauses while offline")
+
+	var property = Game.new()
+	property.state.points = 100
+	property.buy_store(4)
+	property.buy_store(12)
+	property.state.earned = 700
+	property.state.cash = 2000
+	property.state.people[0].site = -1
+	property.advance(1)
+	check(not property.state.sites[1].owned and property.state.property_plan.site == 1, "manager announces an affordable new site")
+	check(property._valid_save(JSON.parse_string(JSON.stringify(property.state))), "pending property purchase survives save validation")
+	property.advance(59)
+	check(not property.state.sites[1].owned, "new-site purchase waits for the full warning")
+	property.advance(1)
+	check(property.state.sites[1].owned and property.automation_message.contains("bought"), "manager buys the new site after the warning")
+	var manual = Game.new()
+	manual.state.points = 100
+	manual.buy_store(4)
+	manual.buy_store(12)
+	manual.state.earned = 700
+	manual.state.cash = 2000
+	manual.state.people[0].site = -1
+	manual.advance(1)
+	check(manual.buy_site(1), "player can buy the proposed site before the manager")
+	var cash_after_manual = manual.state.cash
+	manual.advance(61)
+	check(manual.state.sites[1].owned and manual.state.property_plan.is_empty() and cash_after_manual - manual.state.cash < 100, "manual purchase cancels the planned purchase")
+
+	var away = Game.new()
+	away.state.points = 100
+	away.buy_store(4)
+	away.buy_store(12)
+	away.state.earned = 700
+	away.state.cash = 2000
+	away.state.people[0].site = -1
+	away.advance_offline(100)
+	check(not away.state.sites[1].owned, "property manager needs the offline-work licence")
+	away.buy_store(6)
+	var report = away.advance_offline(61)
+	check(away.state.sites[1].owned and report.automation_total == 1 and report.automation[0].contains("bought"), "offline property purchase is delayed and reported")
+
+	var online = Game.new()
+	var offline = Game.new()
+	for instance in [online, offline]:
+		instance.rng.seed = 1234
+		instance.state.points = 200
+		for id in [0, 9, 4, 6, 12]:
+			instance.buy_store(id)
+		instance.state.earned = 700
+		instance.state.cash = 10000
+	online.advance(220)
+	offline.advance_offline(220)
+	check(is_equal_approx(online.state.cash, offline.state.cash) and online.state.people == offline.state.people and online.state.sites == offline.state.sites and online.state.hr_plan == offline.state.hr_plan and online.state.property_plan == offline.state.property_plan, "delayed automation matches online and offline")
 
 func test_people_and_hr() -> void:
 	var game = Game.new()

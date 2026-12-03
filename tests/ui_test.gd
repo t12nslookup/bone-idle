@@ -40,6 +40,9 @@ func _run() -> void:
 	var saved = preload("res://scripts/game.gd").new()
 	check(saved.load_game(), "UI save loads")
 	check(saved.state.companies == 1 and saved.state.shares[0] == 1, "UI actions persist")
+	test_analyst_display(ui)
+	test_number_display(ui)
+	test_automation_controls(ui)
 	ui.game.state.discovered[0] = true
 	ui.game.state.pending_discoveries.append(0)
 	ui._save()
@@ -74,6 +77,8 @@ func _run() -> void:
 	test_legacy_save(saved)
 	test_v7_save(saved)
 	test_v8_save(saved)
+	test_v9_save(saved)
+	test_v10_save(saved)
 	ui.queue_free()
 	test_blocked_save_recovery()
 	if failures == 0:
@@ -174,9 +179,96 @@ func test_v8_save(game) -> void:
 	var file = FileAccess.open(game.SAVE_PATH, FileAccess.WRITE)
 	file.store_string(JSON.stringify(old))
 	file.close()
-	check(game.load_game() and game._valid_save(game.state), "version 8 save migrates to a valid version 9")
+	check(game.load_game() and game._valid_save(game.state), "version 8 save migrates to a valid current version")
 	check(game.has_store("property_automation") and game.state.roles[3].employed and game.state.roles[3].speed == 2, "existing manager keeps automation, employment and upgrades")
 	check(not game.state.people[0].training and game.state.mythical_found.size() == preload("res://scripts/game_data.gd").MYTHICAL.size(), "migration initializes training and mythical finds")
+
+func test_v9_save(game) -> void:
+	var old = game.state.duplicate(true)
+	old.version = 9
+	old.store.resize(11)
+	old.shares[0] = 3
+	for key in ["share_costs", "unknown_shares", "analyst_previous_prices"]:
+		old.erase(key)
+	var file = FileAccess.open(game.SAVE_PATH, FileAccess.WRITE)
+	file.store_string(JSON.stringify(old))
+	file.close()
+	check(game.load_game() and game._valid_save(game.state), "version 9 save migrates")
+	check(game.state.shares[0] == 3 and game.state.unknown_shares[0] == 3 and game.state.share_costs[0] == 0, "existing shares retain unknown purchase prices")
+	check(game.save_game() and game.load_game() and game.state.unknown_shares[0] == 3, "unknown purchase prices persist after reload")
+
+func test_v10_save(game) -> void:
+	var old = game.state.duplicate(true)
+	old.version = 10
+	old.store.resize(11)
+	old.store[9] = true
+	for key in ["number_format", "auto_hire_on", "auto_replace_on", "property_automation_on", "property_development_on", "hr_plan", "property_plan"]:
+		old.erase(key)
+	var file = FileAccess.open(game.SAVE_PATH, FileAccess.WRITE)
+	file.store_string(JSON.stringify(old))
+	file.close()
+	check(game.load_game() and game._valid_save(game.state), "version 10 save migrates")
+	check(game.has_store("auto_hire") and not game.has_store("auto_replace") and not game.has_store("property_development") and game.state.number_format == "full", "existing licences remain and new paid options start locked")
+	check(game.state.hr_plan.is_empty() and game.state.property_plan.is_empty(), "migration initializes empty plans")
+
+func test_number_display(ui) -> void:
+	var original: Dictionary = ui.game.state.duplicate(true)
+	ui._set_number_format("abbreviated")
+	check(ui.money(1234.56) == "$1.23K" and ui.money(1000000000) == "$1.00B" and ui.format_number(999999) == "1.00M", "abbreviated amounts use thousand-based suffixes and round across boundaries")
+	check(ui.money(-1500000) == "-$1.50M", "abbreviated negative currency keeps its sign")
+	ui.game.state.cash = 1000000
+	ui.game.state.points = 1000000
+	ui._refresh()
+	check("CASH $1.00M" in ui.cash_label.text and "REPUTATION 1.00M" in ui.cash_label.text, "selected format applies to the cash and reputation header")
+	ui._set_number_format("scientific")
+	check(ui.format_number(1000000) == "1.00e6" and ui.money(-1200) == "-$1.20e3", "scientific notation formats large numbers")
+	ui.game.state.earned = 1000
+	check(ui.game.prestige() and ui.game.state.number_format == "scientific", "number display preference survives company sale")
+	ui._set_number_format("full")
+	check(ui.money(1234.56) == "$1234.56", "full format retains exact currency presentation")
+	ui.game.state = original
+
+func test_automation_controls(ui) -> void:
+	var original: Dictionary = ui.game.state.duplicate(true)
+	ui.game.state.points = 100
+	ui.game.rng.seed = 1234
+	ui.game.buy_store(0)
+	ui.game.buy_store(9)
+	ui.game.state.cash = 100000
+	ui.game.advance(1)
+	check(not ui.game.state.hr_plan.is_empty() and "HR plans to hire" in ui._pending_automation_text(), "pending recruitment is visible before spending")
+	ui._save()
+	var reloaded = preload("res://scripts/game.gd").new()
+	check(reloaded.load_game(), "save with pending action loads: " + reloaded.last_error)
+	check(reloaded.state.hr_plan.kind == ui.game.state.hr_plan.kind and int(reloaded.state.hr_plan.candidate) == int(ui.game.state.hr_plan.candidate) and is_equal_approx(reloaded.state.hr_plan.remaining, ui.game.state.hr_plan.remaining), "pending action persists through save and load")
+	ui._toggle_automation("auto_hire_on")
+	check(not ui.game.state.auto_hire_on and ui.game.state.hr_plan.is_empty(), "disabling recruitment cancels the pending action")
+	check(reloaded.load_game() and reloaded.state.hr_plan.is_empty() and not reloaded.state.auto_hire_on, "cancellation persists immediately")
+	ui.game.state = original
+
+func test_analyst_display(ui) -> void:
+	var original: Dictionary = ui.game.state.duplicate(true)
+	ui.game.state.store[7] = true
+	ui.game.state.shares[0] = 1
+	ui.game.state.unknown_shares[0] = 0
+	ui.game.state.share_costs[0] = ui.game.stock_price(0, Time.get_unix_time_from_system()) + 1
+	ui.game.state.analyst_previous_prices[0] = 6
+	ui.game.state.analyst_prices[0] = 5
+	ui._switch_tab("Company")
+	var text: String = ui.content.get_child(2).get_child(0).get_child(1).text
+	check("down 1 (6 to 5)" in text and "loss 1.00 reputation" in text, "analyst shows movement and estimated loss")
+	ui.game.state.share_costs[0] = ui.game.stock_price(0, Time.get_unix_time_from_system()) - 1
+	ui.game.state.analyst_previous_prices[0] = 5
+	ui.game.state.analyst_prices[0] = 6
+	ui._switch_tab("Company")
+	text = ui.content.get_child(2).get_child(0).get_child(1).text
+	check("up 1 (5 to 6)" in text and "profit 1.00 reputation" in text, "analyst shows price increases and estimated profit")
+	ui.game.state.unknown_shares[0] = 1
+	ui.game.state.share_costs[0] = 0
+	ui._switch_tab("Company")
+	text = ui.content.get_child(2).get_child(0).get_child(1).text
+	check("Purchase price unknown" in text and "total profit or loss is unknown" in text, "analyst does not invent older purchase prices")
+	ui.game.state = original
 
 func test_backup(ui) -> void:
 	var backup_path = "user://test_backup.json"
