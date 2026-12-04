@@ -4,7 +4,11 @@ const Data = preload("res://scripts/game_data.gd")
 const Crew = preload("res://scripts/crew.gd")
 const SAVE_PATH = "user://bone_idle_save.json"
 const RESTORE_PATH = "user://bone_idle_restore.tmp"
-const SAVE_VERSION = 11
+const SAVE_VERSION = 13
+const V11_SITE_COUNT = 7
+const V11_FIND_COUNT = 19
+const V11_STOCK_COUNT = 3
+const V11_STORE_COUNT = 13
 const LEGACY_STORE_COUNT = 2
 const ROLE_WORK_SECONDS = 240.0
 const LUNCH_SECONDS = 60.0
@@ -17,6 +21,8 @@ const BONUS_SALARY_SECONDS = 120.0
 const BOOST_SECONDS = 300.0
 const BOOST_FIND = 0.10
 const BOOST_SPEED = 1.15
+const MIN_SEARCH_SECONDS = 0.5
+const CHANCE_UPGRADE_FRACTION = 0.75
 const LEGACY_SITE_COUNT = 5
 const LEGACY_FIND_COUNT = 7
 const INVESTIGATION_SECONDS = 45.0
@@ -30,7 +36,7 @@ const REFRESH_DECAY_SECONDS = 600.0
 const MYTHICAL_CHANCE = 1.0 / 500000.0
 const AUTOMATION_DELAY = 60.0
 # These survive selling the company.
-const PERSISTENT_KEYS = ["store", "scheduler_on", "retirements", "discovered", "pending_discoveries", "completed_sites", "mythical_discovered", "pending_mythical", "training_rotation", "share_costs", "unknown_shares", "number_format", "auto_hire_on", "auto_replace_on", "property_automation_on", "property_development_on"]
+const PERSISTENT_KEYS = ["store", "scheduler_on", "retirements", "discovered", "pending_discoveries", "completed_sites", "mythical_discovered", "pending_mythical", "training_rotation", "share_costs", "unknown_shares", "number_format", "auto_hire_on", "auto_replace_on", "property_automation_on", "property_development_on", "site_purchases", "tutorial_seen"]
 
 var rng = RandomNumberGenerator.new()
 var state: Dictionary
@@ -47,15 +53,18 @@ func _init() -> void:
 	rng.randomize()
 	new_game()
 
-func new_game(points: int = 0, shares: Array = [0, 0, 0], companies: int = 0) -> void:
+func new_game(points: int = 0, shares: Array = [], companies: int = 0) -> void:
+	var holdings = shares.duplicate()
+	while holdings.size() < Data.STOCKS.size():
+		holdings.append(0)
 	state = {
 		"version": SAVE_VERSION,
 		"cash": 120.0 + companies * 100.0,
 		"earned": 0.0,
 		"points": points,
-		"shares": shares.duplicate(),
-		"share_costs": [0.0, 0.0, 0.0],
-		"unknown_shares": shares.duplicate(),
+		"shares": holdings,
+		"share_costs": [],
+		"unknown_shares": holdings.duplicate(),
 		"companies": companies,
 		"sites": [],
 		"people": [],
@@ -80,8 +89,11 @@ func new_game(points: int = 0, shares: Array = [0, 0, 0], companies: int = 0) ->
 		"pending_discoveries": [],
 		"completed_sites": [],
 		"replacement_sites": [],
-		"analyst_prices": [0, 0, 0],
-		"analyst_previous_prices": [0, 0, 0],
+		"site_purchases": [],
+		"vehicles": [],
+		"tutorial_seen": false,
+		"analyst_prices": [],
+		"analyst_previous_prices": [],
 		"mythical_found": [],
 		"mythical_discovered": [],
 		"mythical_inventory": [],
@@ -98,6 +110,13 @@ func new_game(points: int = 0, shares: Array = [0, 0, 0], companies: int = 0) ->
 		state.sites.append(_new_site(i == 0))
 		state.completed_sites.append(false)
 		state.replacement_sites.append(false)
+		state.site_purchases.append(0)
+	for _stock in Data.STOCKS:
+		state.share_costs.append(0.0)
+		state.analyst_prices.append(0)
+		state.analyst_previous_prices.append(0)
+	for _vehicle in Data.VEHICLES:
+		state.vehicles.append(false)
 	for _item in Data.STORE:
 		state.store.append(false)
 	var alex = Crew.make_person(0, "Alex", 0, 1.0, 0.3, 22.0, 65.0)
@@ -126,7 +145,7 @@ func _new_site(owned: bool) -> Dictionary:
 	var finds = []
 	for _find in Data.FINDS:
 		finds.append(0)
-	return {"owned": owned, "searched": 0, "investigation": 0.0, "finds": finds, "human_finds": 0, "police_report": ""}
+	return {"owned": owned, "searched": 0, "investigation": 0.0, "investigation_species": "", "finds": finds, "human_finds": 0, "police_report": ""}
 
 func save_game() -> bool:
 	state.saved_at = int(Time.get_unix_time_from_system())
@@ -174,6 +193,10 @@ func load_game(path: String = SAVE_PATH) -> bool:
 		_migrate_v9()
 	if state.version == 10:
 		_migrate_v10()
+	if state.version == 11:
+		_migrate_v11()
+	if state.version == 12:
+		_migrate_v12()
 	last_error = ""
 	return true
 
@@ -258,6 +281,13 @@ func _migrate_v1() -> void:
 	state.version = 2
 
 func _migrate_v2() -> void:
+	while state.sites.size() < Data.SITES.size():
+		state.sites.append(_new_site(false))
+	while state.inventory.size() < Data.FINDS.size():
+		state.inventory.append(0)
+	for site in state.sites:
+		while site.finds.size() < Data.FINDS.size():
+			site.finds.append(0)
 	state.discovered = []
 	state.pending_discoveries = []
 	state.completed_sites = []
@@ -391,13 +421,65 @@ func _migrate_v10() -> void:
 	state.property_development_on = true
 	state.hr_plan = {}
 	state.property_plan = {}
+	state.version = 11
+
+func _migrate_v11() -> void:
+	while state.sites.size() < Data.SITES.size():
+		state.sites.append(_new_site(false))
+	for site in state.sites:
+		while site.finds.size() < Data.FINDS.size():
+			site.finds.append(0)
+	for key in ["inventory", "discovered"]:
+		while state[key].size() < Data.FINDS.size():
+			state[key].append(false if key == "discovered" else 0)
+	for person in state.people + state.candidates + state.retirements:
+		while person.found.size() < Data.FINDS.size():
+			person.found.append(0)
+	if not state.roles[role_index("trainer")].employed:
+		for person in state.people:
+			person.training = false
+	for key in ["completed_sites", "replacement_sites"]:
+		while state[key].size() < Data.SITES.size():
+			state[key].append(false)
+	for key in ["mythical_found", "mythical_discovered", "mythical_inventory"]:
+		while state[key].size() < Data.MYTHICAL.size():
+			state[key].append(0.0 if key == "mythical_inventory" else false)
+	for key in ["shares", "share_costs", "unknown_shares", "analyst_prices", "analyst_previous_prices"]:
+		while state[key].size() < Data.STOCKS.size():
+			state[key].append(0)
+	while state.store.size() < Data.STORE.size():
+		state.store.append(false)
+	state.site_purchases = []
+	for _site in Data.SITES:
+		state.site_purchases.append(0)
+	state.vehicles = []
+	for vehicle in Data.VEHICLES:
+		var owned = false
+		for i in state.sites.size():
+			if state.sites[i].owned and Data.SITES[i].location == vehicle.location:
+				owned = true
+		state.vehicles.append(owned)
+	state.tutorial_seen = true
+	state.version = 12
+
+func _migrate_v12() -> void:
+	for site in state.sites:
+		site.investigation_species = ""
 	state.version = SAVE_VERSION
 
 func _valid_save(data: Variant) -> bool:
 	if not data is Dictionary or not _whole(data.get("version"), 1, SAVE_VERSION):
 		return false
-	var site_count = LEGACY_SITE_COUNT if data.version == 1 else Data.SITES.size()
-	var find_count = LEGACY_FIND_COUNT if data.version == 1 else Data.FINDS.size()
+	var site_count = LEGACY_SITE_COUNT if data.version == 1 else (V11_SITE_COUNT if data.version <= 11 else Data.SITES.size())
+	var find_count = LEGACY_FIND_COUNT if data.version == 1 else (V11_FIND_COUNT if data.version <= 11 else Data.FINDS.size())
+	var stock_count = 2 if data.version < 8 else (V11_STOCK_COUNT if data.version <= 11 else Data.STOCKS.size())
+	if data.version > 1 and data.version <= 11:
+		if data.get("sites") is Array and data.sites.size() == Data.SITES.size():
+			site_count = Data.SITES.size()
+		if data.get("inventory") is Array and data.inventory.size() == Data.FINDS.size():
+			find_count = Data.FINDS.size()
+		if data.version >= 8 and data.get("shares") is Array and data.shares.size() == Data.STOCKS.size():
+			stock_count = Data.STOCKS.size()
 	for key in ["cash", "earned", "points", "companies", "tick_fraction", "saved_at"]:
 		if not data.get(key) is float and not data.get(key) is int:
 			return false
@@ -407,7 +489,7 @@ func _valid_save(data: Variant) -> bool:
 		return false
 	if data.version < 5 and not data.get("auto_sell") is bool:
 		return false
-	var pairs = [["sites", site_count], ["inventory", find_count], ["upgrades", Data.UPGRADES.size() if data.version >= 6 else Data.UPGRADES.size() - 1], ["shares", Data.STOCKS.size() if data.version >= 8 else 2]]
+	var pairs = [["sites", site_count], ["inventory", find_count], ["upgrades", Data.UPGRADES.size() if data.version >= 6 else Data.UPGRADES.size() - 1], ["shares", stock_count]]
 	if data.version < 4:
 		pairs.append(["staff", Data.STAFF.size()])
 	for pair in pairs:
@@ -420,6 +502,8 @@ func _valid_save(data: Variant) -> bool:
 		if site.searched < 0 or site.searched > Data.SITES[i].searches or site.searched != floor(site.searched) or site.investigation < 0 or not is_finite(site.investigation):
 			return false
 		if not site.get("finds") is Array or site.finds.size() != find_count or not site.get("police_report") is String:
+			return false
+		if data.version >= 13 and (not site.get("investigation_species") is String or (site.investigation_species != "" and (site.investigation_species not in Data.DINOSAURS or Data.SITES[i].pool != "dinosaur"))):
 			return false
 		if not (site.get("human_finds") is float or site.get("human_finds") is int) or site.human_finds < 0 or site.human_finds != floor(site.human_finds):
 			return false
@@ -441,7 +525,7 @@ func _valid_save(data: Variant) -> bool:
 			if key != "inventory" and value != floor(value):
 				return false
 	if data.version >= 3:
-		for pair in [["discovered", Data.FINDS.size()], ["completed_sites", Data.SITES.size()]]:
+		for pair in [["discovered", find_count], ["completed_sites", site_count]]:
 			if not data.get(pair[0]) is Array or data[pair[0]].size() != pair[1]:
 				return false
 			for value in data[pair[0]]:
@@ -451,7 +535,7 @@ func _valid_save(data: Variant) -> bool:
 			return false
 		var pending = {}
 		for id in data.pending_discoveries:
-			if not (id is int or id is float) or not is_finite(id) or id != floor(id) or id < 0 or id >= Data.FINDS.size():
+			if not (id is int or id is float) or not is_finite(id) or id != floor(id) or id < 0 or id >= find_count:
 				return false
 			if not data.discovered[int(id)] or pending.has(int(id)):
 				return false
@@ -459,21 +543,21 @@ func _valid_save(data: Variant) -> bool:
 	if data.version >= 7 and not _valid_crew(data):
 		return false
 	if data.version >= 8:
-		if not data.get("replacement_sites") is Array or data.replacement_sites.size() != Data.SITES.size():
+		if not data.get("replacement_sites") is Array or data.replacement_sites.size() != site_count:
 			return false
-		for i in Data.SITES.size():
+		for i in site_count:
 			if not data.replacement_sites[i] is bool or (data.replacement_sites[i] and data.sites[i].owned):
 				return false
-		if not data.get("analyst_prices") is Array or data.analyst_prices.size() != Data.STOCKS.size():
+		if not data.get("analyst_prices") is Array or data.analyst_prices.size() != stock_count:
 			return false
 		for price in data.analyst_prices:
 			if not _whole(price, 0, 1e9):
 				return false
 	if data.version >= 9:
 		for key in ["mythical_found", "mythical_discovered", "mythical_inventory"]:
-			if not data.get(key) is Array or data[key].size() != Data.MYTHICAL.size():
+			if not data.get(key) is Array or data[key].size() != site_count:
 				return false
-		for i in Data.MYTHICAL.size():
+		for i in site_count:
 			if not data.mythical_found[i] is bool or not data.mythical_discovered[i] is bool or not _number(data.mythical_inventory[i], 0, INF):
 				return false
 			if data.mythical_found[i] and not data.mythical_discovered[i]:
@@ -482,16 +566,16 @@ func _valid_save(data: Variant) -> bool:
 			return false
 		var pending_mythical = {}
 		for id in data.pending_mythical:
-			if not _whole(id, 0, Data.MYTHICAL.size() - 1) or not data.mythical_discovered[int(id)] or pending_mythical.has(int(id)):
+			if not _whole(id, 0, site_count - 1) or not data.mythical_discovered[int(id)] or pending_mythical.has(int(id)):
 				return false
 			pending_mythical[int(id)] = true
 		if not _whole(data.get("refresh_level"), 0, 400) or not _number(data.get("refresh_decay"), 0, REFRESH_DECAY_SECONDS) or not data.get("training_rotation") is bool or not _whole(data.get("rotation_round"), 0, 1e9):
 			return false
 	if data.version >= 10:
 		for key in ["share_costs", "unknown_shares", "analyst_previous_prices"]:
-			if not data.get(key) is Array or data[key].size() != Data.STOCKS.size():
+			if not data.get(key) is Array or data[key].size() != stock_count:
 				return false
-		for i in Data.STOCKS.size():
+		for i in stock_count:
 			if not _number(data.share_costs[i], 0, INF) or not _whole(data.unknown_shares[i], 0, data.shares[i]) or not _whole(data.analyst_previous_prices[i], 0, 1e9):
 				return false
 			if data.shares[i] == data.unknown_shares[i] and data.share_costs[i] != 0:
@@ -502,11 +586,20 @@ func _valid_save(data: Variant) -> bool:
 		for key in ["auto_hire_on", "auto_replace_on", "property_automation_on", "property_development_on"]:
 			if not data.get(key) is bool:
 				return false
-		if not _valid_automation_plan(data.get("hr_plan"), true) or not _valid_automation_plan(data.get("property_plan"), false):
+		if not _valid_automation_plan(data.get("hr_plan"), true, site_count) or not _valid_automation_plan(data.get("property_plan"), false, site_count):
 			return false
+	if data.version >= 12:
+		if not data.get("tutorial_seen") is bool or not data.get("site_purchases") is Array or data.site_purchases.size() != Data.SITES.size() or not data.get("vehicles") is Array or data.vehicles.size() != Data.VEHICLES.size():
+			return false
+		for count in data.site_purchases:
+			if not _whole(count, 0, 1e9):
+				return false
+		for vehicle in data.vehicles:
+			if not vehicle is bool:
+				return false
 	return true
 
-func _valid_automation_plan(plan: Variant, hr: bool) -> bool:
+func _valid_automation_plan(plan: Variant, hr: bool, site_count: int) -> bool:
 	if not plan is Dictionary:
 		return false
 	if plan.is_empty():
@@ -515,7 +608,7 @@ func _valid_automation_plan(plan: Variant, hr: bool) -> bool:
 		return false
 	if hr:
 		return plan.get("kind") in ["hire", "replace"] and _whole(plan.get("candidate"), 1, 1e9) and _whole(plan.get("person"), -1, 1e9) and ((plan.kind == "hire" and plan.person == -1) or (plan.kind == "replace" and plan.person >= 1))
-	return plan.get("kind") in ["replacement", "new"] and _whole(plan.get("site"), 0, Data.SITES.size() - 1)
+	return plan.get("kind") in ["replacement", "new"] and _whole(plan.get("site"), 0, site_count - 1)
 
 func _number(value: Variant, low: float, high: float) -> bool:
 	return (value is int or value is float) and is_finite(value) and value >= low and value <= high
@@ -540,7 +633,7 @@ func _valid_person(person: Variant, candidate: bool, version: int) -> bool:
 		return false
 	if version >= 7 and not _whole(person.get("bonuses"), 0, 1e9):
 		return false
-	if not _whole(person.get("site"), -1, Data.SITES.size() - 1) or not person.get("found") is Array or person.found.size() != Data.FINDS.size():
+	if not _whole(person.get("site"), -1, Data.SITES.size() - 1) or not person.get("found") is Array or (person.found.size() != Data.FINDS.size() and not (version <= 11 and person.found.size() == V11_FIND_COUNT)):
 		return false
 	if version >= 9 and (not person.get("training") is bool or (person.training and person.site != -1)):
 		return false
@@ -566,7 +659,8 @@ func _valid_crew(data: Dictionary) -> bool:
 		return false
 	if (data.version >= 7 and not _whole(data.get("negotiation"), 0, MAX_NEGOTIATION)) or not data.get("aptitude") is bool or not data.get("scheduler_on") is bool:
 		return false
-	if not data.get("store") is Array or data.store.size() != (Data.STORE.size() if data.version >= 11 else (11 if data.version >= 9 else (8 if data.version == 8 else (3 if data.version >= 5 else LEGACY_STORE_COUNT)))):
+	var store_count = Data.STORE.size() if data.version >= 12 else (V11_STORE_COUNT if data.version == 11 else (11 if data.version >= 9 else (8 if data.version == 8 else (3 if data.version >= 5 else LEGACY_STORE_COUNT))))
+	if not data.get("store") is Array or data.store.size() != store_count:
 		return false
 	if data.version >= 5 and not _valid_roles(data.get("roles"), data.version):
 		return false
@@ -580,17 +674,17 @@ func _valid_crew(data: Dictionary) -> bool:
 	crew.resize(Data.SITES.size())
 	crew.fill(0)
 	for person in data.people:
-		if not _valid_person(person, false, data.version) or ids.has(int(person.id)) or person.id >= data.next_person_id:
+		if not _valid_person(person, false, data.version) or person.found.size() != data.inventory.size() or ids.has(int(person.id)) or person.id >= data.next_person_id:
 			return false
 		ids[int(person.id)] = true
 		if person.site >= 0:
-			if not data.sites[int(person.site)].owned:
+			if person.site >= data.sites.size() or not data.sites[int(person.site)].owned:
 				return false
 			crew[int(person.site)] += 1
 			if crew[int(person.site)] > Data.SITE_CREW[int(person.site)][1]:
 				return false
 	for person in data.candidates:
-		if not _valid_person(person, true, data.version) or ids.has(int(person.id)) or person.id >= data.next_person_id:
+		if not _valid_person(person, true, data.version) or person.found.size() != data.inventory.size() or ids.has(int(person.id)) or person.id >= data.next_person_id:
 			return false
 		ids[int(person.id)] = true
 	if not data.get("retirements") is Array or data.retirements.size() > MAX_RETIREMENTS:
@@ -603,7 +697,7 @@ func _valid_crew(data: Dictionary) -> bool:
 				return false
 		if not _number(entry.get("value"), 0, INF):
 			return false
-		if not entry.get("found") is Array or entry.found.size() != Data.FINDS.size():
+		if not entry.get("found") is Array or entry.found.size() != data.inventory.size():
 			return false
 		for count in entry.found:
 			if not _whole(count, 0, 1e12):
@@ -656,10 +750,11 @@ func worker_salary(person: Dictionary) -> float:
 	var multiplier: float = Data.SITES[site_id].pay_multiplier if site_id >= 0 else 1.0
 	# Skill, experience and better tools raise pay. HR negotiation reduces the increase.
 	var raw = (1.0 + 0.05 * (state.upgrades[0] + state.upgrades[1] + state.upgrades[3])) * Crew.pay_factor(person)
-	return person.salary * multiplier * (1.0 + (raw - 1.0) * (1.0 - 0.15 * state.negotiation))
+	var promotion_raise = pow(Crew.PROMOTION_RAISE, Crew.promotion_tier(person) - int(person.tier))
+	return person.salary * multiplier * promotion_raise * (1.0 + (raw - 1.0) * (1.0 - 0.15 * state.negotiation))
 
 func searcher_lunch() -> float:
-	return maxf(5.0, LUNCH_SECONDS * pow(0.85, state.upgrades[4]))
+	return maxf(5.0, LUNCH_SECONDS * pow(0.85, state.upgrades[4]) / (1.0 + Data.STOCKS[4].bonus * state.shares[4]))
 
 # Resting (at lunch or between jobs) counts down any lunch break in progress.
 func _rest(person: Dictionary, ticks: int) -> void:
@@ -717,6 +812,10 @@ func _ticks_until_retirement() -> int:
 			ticks = mini(ticks, maxi(1, int(ceil(REVIEW_SECONDS - person.review_clock))))
 		# Annual raises change the salary, so chunks end at each whole year of experience.
 		ticks = mini(ticks, maxi(1, int(ceil((floor(person.experience) + 1.0 - person.experience) * Crew.YEAR_SECONDS - 1e-6))))
+		if state.cash >= worker_salary(person):
+			var promotion_experience = Crew.next_promotion_experience(person)
+			if is_finite(promotion_experience):
+				ticks = mini(ticks, maxi(1, int(ceil((promotion_experience - person.experience) * Crew.YEAR_SECONDS - 1e-6))))
 	for i in Data.ROLES.size():
 		if role_active(i, true):
 			var role: Dictionary = state.roles[i]
@@ -792,7 +891,7 @@ func role_interval(i: int) -> float:
 	return Data.ROLES[i].interval * pow(0.8, state.roles[i].speed)
 
 func lunch_length(i: int) -> float:
-	return LUNCH_SECONDS * pow(0.7, state.roles[i].lunch)
+	return maxf(5.0, LUNCH_SECONDS * pow(0.7, state.roles[i].lunch) / (1.0 + Data.STOCKS[4].bonus * state.shares[4]))
 
 func role_upgrade_cost(i: int, kind: String) -> int:
 	return int((4 if kind == "speed" else 3) * pow(2.0, state.roles[i][kind]))
@@ -876,6 +975,9 @@ func _advance_role(i: int, ticks: int) -> void:
 	if role.age >= role.retire_age - 1e-9:
 		role.employed = false
 		role.age = role.retire_age
+		if Data.ROLES[i].id == "trainer":
+			for person in state.people:
+				person.training = false
 		_role_changed = true
 		if not offline_report.is_empty():
 			offline_report.office_retired.append(Data.ROLES[i].name)
@@ -910,7 +1012,7 @@ func _property_plan_valid(plan: Dictionary) -> bool:
 	if plan.is_empty():
 		return false
 	var i = int(plan.site)
-	if state.sites[i].owned or state.earned < Data.SITES[i].unlock or state.cash < site_buy_price(i):
+	if state.sites[i].owned or state.earned < Data.SITES[i].unlock or state.cash < site_buy_price(i) or not has_vehicle_for(Data.SITES[i].location):
 		return false
 	if plan.kind == "replacement":
 		return has_store("property_automation") and state.property_automation_on and state.replacement_sites[i]
@@ -971,7 +1073,7 @@ func _schedule() -> void:
 	for site_id in open:
 		if pool.size() - 1 >= Data.SITE_CREW[site_id][0]:
 			can_rotate = true
-	if state.training_rotation and not pool.is_empty() and can_rotate:
+	if state.training_rotation and role_active(role_index("trainer")) and not pool.is_empty() and can_rotate:
 		var rotation = int(state.rotation_round / 30) % pool.size()
 		trainee = int(pool[rotation].id)
 		pool.remove_at(rotation)
@@ -1018,11 +1120,15 @@ func _tick(offline: bool = false) -> void:
 		var site_id = int(person.site)
 		if site_id < 0 or state.sites[site_id].investigation > 0.0 or not site_open(site_id) or not site_staffed(site_id, counts):
 			continue
-		person.progress += 1.0
 		var duration = worker_duration(person)
-		if person.progress >= duration:
+		person.progress = minf(person.progress, duration) + 1.0
+		var searches = 0
+		while searches < 2 and person.progress >= duration and site_open(site_id) and state.sites[site_id].investigation <= 0.0:
 			person.progress -= duration
 			_search(person, site_id, offline)
+			searches += 1
+		if not site_open(site_id) or state.sites[site_id].investigation > 0.0:
+			person.progress = 0.0
 		person.clock += 1.0
 		if person.clock >= ROLE_WORK_SECONDS:
 			person.lunch_left = searcher_lunch()
@@ -1034,13 +1140,23 @@ func _tick(offline: bool = false) -> void:
 	_retire_due()
 
 func worker_find_chance(person: Dictionary) -> float:
-	return minf(0.95, Crew.find_base(person) + 0.04 * state.upgrades[0] + (BOOST_FIND if person.boost_left > 0.0 else 0.0))
+	return _upgraded_chance(Crew.find_base(person), 0.95, 0.04 * state.upgrades[0] + (BOOST_FIND if person.boost_left > 0.0 else 0.0))
 
 func worker_rare_chance(person: Dictionary) -> float:
-	return minf(0.9, Crew.rare_base(person) + 0.03 * state.upgrades[1])
+	return _upgraded_chance(Crew.rare_base(person), 0.9, 0.03 * state.upgrades[1])
+
+func _upgraded_chance(base: float, limit: float, bonus: float) -> float:
+	var gap = (limit - base) * CHANCE_UPGRADE_FRACTION
+	if gap <= 0.0 or bonus <= 0.0:
+		return base
+	return base + gap * bonus / (gap + bonus)
 
 func worker_duration(person: Dictionary) -> float:
-	return Crew.seconds_base(person) / (1.0 + 0.1 * state.upgrades[3] + state.shares[2] * Data.STOCKS[2].bonus) / (BOOST_SPEED if person.boost_left > 0.0 else 1.0)
+	var base = maxf(MIN_SEARCH_SECONDS, Crew.seconds_base(person))
+	var strength = 1.0 + 0.1 * state.upgrades[3] + state.shares[2] * Data.STOCKS[2].bonus
+	if person.boost_left > 0.0:
+		strength *= BOOST_SPEED
+	return MIN_SEARCH_SECONDS + (base - MIN_SEARCH_SECONDS) / strength
 
 func _search(person: Dictionary, site_id: int, offline: bool = false) -> void:
 	var site: Dictionary = state.sites[site_id]
@@ -1061,6 +1177,15 @@ func _search(person: Dictionary, site_id: int, offline: bool = false) -> void:
 	var pool: String = Data.SITES[site_id].pool
 	if pool == "earth" and rng.randf() < 0.025:
 		site.investigation = INVESTIGATION_SECONDS
+		site.investigation_species = ""
+		site.human_finds += 1
+		if offline:
+			offline_report.human_finds += 1
+		site.police_report = ""
+		return
+	if pool == "dinosaur" and rng.randf() < 0.015:
+		site.investigation = INVESTIGATION_SECONDS
+		site.investigation_species = Data.DINOSAURS[rng.randi_range(0, Data.DINOSAURS.size() - 1)]
 		site.human_finds += 1
 		if offline:
 			offline_report.human_finds += 1
@@ -1143,11 +1268,12 @@ func buy_site(i: int) -> bool:
 		return false
 	var info: Dictionary = Data.SITES[i]
 	var price = site_buy_price(i)
-	if state.earned < info.unlock or state.cash < price:
+	if state.earned < info.unlock or state.cash < price or not has_vehicle_for(info.location):
 		return false
 	state.cash -= price
 	state.sites[i] = _new_site(true)
 	state.replacement_sites[i] = false
+	state.site_purchases[i] += 1
 	return true
 
 func sell_site(i: int) -> bool:
@@ -1173,7 +1299,25 @@ func property_manager_working() -> bool:
 	return role_active(i) and not state.roles[i].eating and (acting_role == i or state.cash >= role_wage(i))
 
 func site_buy_price(i: int) -> float:
-	return snappedf(site_base_price(i) * (0.9 if property_manager_working() else 1.0), 0.01)
+	return snappedf(site_base_price(i) * (1.0 + 0.05 * state.site_purchases[i]) * (0.9 if property_manager_working() else 1.0), 0.01)
+
+func has_vehicle_for(location: String) -> bool:
+	if location == "Earth":
+		return true
+	for i in Data.VEHICLES.size():
+		if Data.VEHICLES[i].location == location:
+			return state.vehicles[i]
+	return false
+
+func buy_vehicle(i: int) -> bool:
+	if i < 0 or i >= Data.VEHICLES.size() or state.vehicles[i]:
+		return false
+	var vehicle: Dictionary = Data.VEHICLES[i]
+	if state.cash < vehicle.price or (vehicle.has("licence") and not has_store(vehicle.licence)):
+		return false
+	state.cash -= vehicle.price
+	state.vehicles[i] = true
+	return true
 
 func completion_bonus(i: int) -> float:
 	return 100.0 + site_base_price(i) * 0.25
@@ -1424,7 +1568,7 @@ func assign(person_id: int, site_id: int) -> bool:
 
 func assign_training(person_id: int) -> bool:
 	var person = find_person(person_id)
-	if person.is_empty():
+	if person.is_empty() or not role_active(role_index("trainer")):
 		return false
 	person.site = -1
 	person.training = true

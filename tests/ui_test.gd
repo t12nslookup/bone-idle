@@ -17,14 +17,22 @@ func check(condition: bool, description: String) -> void:
 func _run() -> void:
 	var ui = load("res://main.tscn").instantiate()
 	root.add_child(ui)
-	for tab in ["Sites", "Crew", "Office", "Finds", "Upgrades", "Company", "Settings"]:
+	check(ui.game.state.tutorial_seen and ui.tutorial_dialog.visible, "first launch shows the tutorial")
+	ui.tutorial_dialog.hide()
+	ui._show_tutorial()
+	check(ui.tutorial_dialog.visible, "tutorial can be replayed")
+	ui.tutorial_dialog.hide()
+	for tab in ["Sites", "Crew", "Office", "Finds", "Upgrades", "Vehicles", "Company", "Settings"]:
 		ui._switch_tab(tab)
 		check(ui.content.get_child_count() > 0, tab + " tab renders")
+	await test_tab_scroll(ui)
 	await test_touch_scroll(ui)
 	ui.game.state.cash = 1000.0
 	ui._hire_agency(1)
 	ui._assign(int(ui.game.state.people[1].id), 0)
 	check(ui.game.state.people.size() == 2 and ui.game.state.people[1].site == 0, "UI hires and assigns a worker")
+	ui.game.state.store[8] = true
+	ui.game.state.roles[5].employed = true
 	ui._assign_training(int(ui.game.state.people[1].id))
 	check(ui.game.state.people[1].training and ui.game.state.people[1].site == -1, "UI assigns training")
 	ui._switch_tab("Crew")
@@ -41,6 +49,10 @@ func _run() -> void:
 	check(saved.load_game(), "UI save loads")
 	check(saved.state.companies == 1 and saved.state.shares[0] == 1, "UI actions persist")
 	test_analyst_display(ui)
+	test_scaled_trading(ui)
+	test_sale_total(ui)
+	test_dinosaur_display(ui)
+	test_promotion_display(ui)
 	test_number_display(ui)
 	test_automation_controls(ui)
 	ui.game.state.discovered[0] = true
@@ -69,7 +81,8 @@ func _run() -> void:
 	check(ui.notice_open, "retirement opens a certificate")
 	ui._confirm_notice("retirement")
 	check(ui.game.state.retirements.is_empty(), "confirming removes the certificate")
-	test_fake_ad(ui)
+	await test_fake_ad(ui)
+	test_credits(ui)
 	test_backup(ui)
 	test_v2_save(saved)
 	test_v5_save(saved)
@@ -79,11 +92,75 @@ func _run() -> void:
 	test_v8_save(saved)
 	test_v9_save(saved)
 	test_v10_save(saved)
+	test_v11_save(saved)
+	test_v12_save(saved)
 	ui.queue_free()
 	test_blocked_save_recovery()
 	if failures == 0:
 		print("All Bone Idle UI tests passed.")
 	quit(1 if failures else 0)
+
+func test_tab_scroll(ui) -> void:
+	var original_touch = Input.emulate_touch_from_mouse
+	var original_size = root.size
+	var original_scale_size = root.content_scale_size
+	Input.emulate_touch_from_mouse = true
+	root.size = Vector2i(320, 640)
+	root.content_scale_size = Vector2i(320, 640)
+	ui._switch_tab("Sites")
+	await process_frame
+	await process_frame
+	var tabs: HBoxContainer = ui.tab_scroll.get_child(0)
+	var company: Button = tabs.get_child(tabs.get_child_count() - 1)
+	var bar = ui.tab_scroll.get_h_scroll_bar()
+	check(bar.max_value > bar.page, "phone-width tab bar can scroll horizontally")
+	check(not company.clip_text and company.size.x >= company.get_theme_font("font").get_string_size(company.text, HORIZONTAL_ALIGNMENT_LEFT, -1, company.get_theme_font_size("font_size")).x, "Company tab has room for its full label")
+	var button: Button = tabs.get_child(1)
+	var point = button.get_global_rect().get_center()
+	var down = InputEventMouseButton.new()
+	down.position = point
+	down.global_position = point
+	down.button_index = MOUSE_BUTTON_LEFT
+	down.pressed = true
+	Input.parse_input_event(down)
+	var motion = InputEventMouseMotion.new()
+	motion.position = point + Vector2(-150, 0)
+	motion.global_position = motion.position
+	motion.relative = Vector2(-150, 0)
+	motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+	Input.parse_input_event(motion)
+	await process_frame
+	check(ui.tab_scroll.scroll_horizontal > 0, "dragging the tab bar scrolls horizontally")
+	var up = InputEventMouseButton.new()
+	up.position = motion.position
+	up.global_position = motion.position
+	up.button_index = MOUSE_BUTTON_LEFT
+	Input.parse_input_event(up)
+	await process_frame
+	check(ui.tab == "Sites", "scrolling from a tab does not select it")
+	ui.tab_scroll.scroll_horizontal = int(bar.max_value - bar.page)
+	await process_frame
+	await process_frame
+	var viewport_rect: Rect2 = ui.tab_scroll.get_global_rect()
+	var company_rect = company.get_global_rect()
+	check(company_rect.position.x >= viewport_rect.position.x and company_rect.end.x <= viewport_rect.end.x + 1, "Company tab becomes fully visible")
+	point = company_rect.get_center()
+	down.position = point
+	down.global_position = point
+	Input.parse_input_event(down)
+	up.position = point
+	up.global_position = point
+	Input.parse_input_event(up)
+	await process_frame
+	check(ui.tab == "Company", "Company tab is tappable after scrolling")
+	root.size = Vector2i(480, 854)
+	root.content_scale_size = Vector2i(480, 854)
+	await process_frame
+	await process_frame
+	check(bar.max_value <= bar.page and company.get_global_rect().end.x <= ui.tab_scroll.get_global_rect().end.x + 1, "all tabs fit without scrolling when the bar is wide enough")
+	root.size = original_size
+	root.content_scale_size = original_scale_size
+	Input.emulate_touch_from_mouse = original_touch
 
 func test_touch_scroll(ui) -> void:
 	var original_touch = Input.emulate_touch_from_mouse
@@ -118,11 +195,56 @@ func test_touch_scroll(ui) -> void:
 	Input.emulate_touch_from_mouse = original_touch
 
 func test_fake_ad(ui) -> void:
+	ui.set_process(false)
 	var before: Dictionary = ui.game.state.duplicate(true)
+	var original_size = root.size
 	ui._preview_fake_ad()
 	var ad = ui.get_child(ui.get_child_count() - 1)
 	check(ad.seconds_left >= 3.0 and ad.seconds_left <= 5.0, "fake ad waits 3-5 seconds")
 	check(not ad.close_button.visible, "fake ad cannot be closed immediately")
+	var ads: Array = preload("res://scripts/fake_ad.gd").ADS
+	var job: Dictionary = {}
+	var horoscope: Dictionary = {}
+	var daycare: Dictionary = {}
+	var cheese: Dictionary = {}
+	var hat_horoscope: Dictionary = {}
+	for item in ads:
+		if item.get("button_on_top", false):
+			job = item
+		elif item.text.begins_with("Sagittarius:"):
+			horoscope = item
+		elif item.text.begins_with("Dino Daycare:"):
+			daycare = item
+		elif item.text == "Say cheese! It'll make you smile.":
+			cheese = item
+		elif item.get("heading", "") == "YOUR VERY FAKE HOROSCOPE" and "hat" in item.text:
+			hat_horoscope = item
+	check(not job.is_empty() and not horoscope.is_empty() and not daycare.is_empty() and not cheese.is_empty() and not hat_horoscope.is_empty(), "new fake ad themes are available")
+	if not cheese.is_empty():
+		ad._set_ad(cheese)
+		check(ad.ad_text.text == "Say cheese! It'll make you smile.", "cheese ad displays its slogan")
+	if not horoscope.is_empty():
+		ad._set_ad(horoscope)
+		check(ad.ad_heading.text == "YOUR VERY FAKE HOROSCOPE" and ad.ad_text.text == horoscope.text, "horoscope preview displays its own content")
+	if not hat_horoscope.is_empty():
+		ad._set_ad(hat_horoscope)
+		check("hat" in ad.ad_text.text, "hat horoscope displays its prediction")
+	if not daycare.is_empty():
+		ad._set_ad(daycare)
+		check(ad.ad_text.text == daycare.text and ad.ad_art.picture == daycare.art, "Dino Daycare preview displays its content and art")
+	if not job.is_empty():
+		ad._set_ad(job)
+		check(ad.close_button.text == "Apply now" and ad.ad_text.text == job.text, "cheese job uses its pretend application button")
+	for viewport_size in [Vector2i(480, 854), Vector2i(320, 480), Vector2i(854, 480)]:
+		root.size = viewport_size
+		await process_frame
+		await process_frame
+		var panel_rect: Rect2 = ad.ad_panel.get_global_rect()
+		check(panel_rect.size.x >= ad.size.x * 0.85 and panel_rect.size.y >= ad.size.y * 0.75, "fake ad panel fills most of the viewport")
+		check(panel_rect.position.x >= 0 and panel_rect.position.y >= 0 and panel_rect.end.x <= ad.size.x + 1 and panel_rect.end.y <= ad.size.y + 1, "fake ad panel stays on screen")
+		check(ad.close_button.position.y + ad.close_button.size.y <= panel_rect.position.y, "job application button stays above the ad")
+		check(panel_rect.encloses(ad.ad_text.get_global_rect()) and panel_rect.encloses(ad.ad_art.get_global_rect()), "fake ad text and art fit inside the panel")
+	ad.seconds_left = 5.0
 	ad._process(2.9)
 	check(not ad.close_button.visible, "fake ad remains open before three seconds")
 	ad._process(2.1)
@@ -131,6 +253,17 @@ func test_fake_ad(ui) -> void:
 	ad.close_button.pressed.emit()
 	check(ad.is_queued_for_deletion(), "fake ad button closes the ad")
 	check(ui.game.state == before, "fake ad gives no reward or other game changes")
+	root.size = original_size
+	ui.set_process(true)
+
+func test_credits(ui) -> void:
+	ui._switch_tab("Settings")
+	var credits = ""
+	for panel in ui.content.get_children():
+		var box = panel.get_child(0)
+		if box.get_child(0).text == "CREDITS":
+			credits = box.get_child(1).text
+	check("Mr LIMS Limited" in credits and "Jon Adams (Uncle)" in credits, "settings credits the company and chief programmer")
 
 func test_blocked_save_recovery() -> void:
 	var game_script = preload("res://scripts/game.gd")
@@ -162,7 +295,7 @@ func test_v7_save(game) -> void:
 	file.store_string(JSON.stringify(old))
 	file.close()
 	check(game.load_game(), "version 7 save with high review value loads")
-	check(game.state.people[0].review_value == old.people[0].review_value and game.state.shares.size() == 3 and game.has_store("buy_all"), "migration preserves progress and existing buy-all access")
+	check(game.state.people[0].review_value == old.people[0].review_value and game.state.shares.size() == preload("res://scripts/game_data.gd").STOCKS.size() and game.has_store("buy_all"), "migration preserves progress and existing buy-all access")
 
 func test_v8_save(game) -> void:
 	var old = game.state.duplicate(true)
@@ -210,6 +343,48 @@ func test_v10_save(game) -> void:
 	check(game.load_game() and game._valid_save(game.state), "version 10 save migrates")
 	check(game.has_store("auto_hire") and not game.has_store("auto_replace") and not game.has_store("property_development") and game.state.number_format == "full", "existing licences remain and new paid options start locked")
 	check(game.state.hr_plan.is_empty() and game.state.property_plan.is_empty(), "migration initializes empty plans")
+
+func test_v11_save(game) -> void:
+	var old_game = game.get_script().new()
+	var old = old_game.state
+	old.version = 11
+	old.sites.resize(7)
+	old.sites[3].owned = true
+	old.people[0].site = 3
+	for site in old.sites:
+		site.finds.resize(19)
+	for person in old.people + old.candidates + old.retirements:
+		person.found.resize(19)
+	for key in ["inventory", "discovered"]:
+		old[key].resize(19)
+	for key in ["completed_sites", "replacement_sites", "mythical_found", "mythical_discovered", "mythical_inventory"]:
+		old[key].resize(7)
+	for key in ["shares", "share_costs", "unknown_shares", "analyst_prices", "analyst_previous_prices"]:
+		old[key].resize(3)
+	old.store.resize(13)
+	for key in ["site_purchases", "vehicles", "tutorial_seen"]:
+		old.erase(key)
+	var file = FileAccess.open(game.SAVE_PATH, FileAccess.WRITE)
+	file.store_string(JSON.stringify(old))
+	file.close()
+	check(game.load_game() and game._valid_save(game.state), "actual version 11 dimensions migrate and validate")
+	check(game.state.vehicles[0] and not game.state.vehicles[1] and game.state.people[0].site == 3, "existing off-world sites receive free destination shuttles")
+	check(game.state.tutorial_seen and game.state.site_purchases[0] == 0, "existing games skip the tutorial and begin with unknown purchase history")
+	check(game.save_game() and game.load_game() and game.state.vehicles[0], "migrated shuttle persists on reload")
+
+func test_v12_save(game) -> void:
+	var old = game.get_script().new().state
+	old.version = 12
+	old.sites[8].investigation = 20.0
+	for site in old.sites:
+		site.erase("investigation_species")
+	var file = FileAccess.open(game.SAVE_PATH, FileAccess.WRITE)
+	file.store_string(JSON.stringify(old))
+	file.close()
+	check(game.load_game() and game._valid_save(game.state), "version 12 saves migrate dinosaur investigation details")
+	check(game.state.sites[8].investigation == 20.0 and game.state.sites[8].investigation_species == "", "old investigations retain their timer without inventing a species")
+	game.state.sites[8].investigation_species = "Triceratops"
+	check(game.save_game() and game.load_game() and game.state.sites[8].investigation_species == "Triceratops", "named dinosaur investigations survive reload")
 
 func test_number_display(ui) -> void:
 	var original: Dictionary = ui.game.state.duplicate(true)
@@ -270,6 +445,63 @@ func test_analyst_display(ui) -> void:
 	check("Purchase price unknown" in text and "total profit or loss is unknown" in text, "analyst does not invent older purchase prices")
 	ui.game.state = original
 
+func test_scaled_trading(ui) -> void:
+	var original: Dictionary = ui.game.state.duplicate(true)
+	ui.game.state.shares[0] = 1000
+	ui.game.state.share_costs[0] = 1000
+	ui.game.state.unknown_shares[0] = 0
+	ui._trade_percentage(0, false, 10)
+	check(ui.game.state.shares[0] == 900, "selling ten percent uses current holdings")
+	ui._trade_percentage(0, false, 10)
+	check(ui.game.state.shares[0] == 810, "repeated percentage sales use the reduced holdings")
+	ui.game.state.shares[0] = 6
+	ui.game.state.share_costs[0] = 6
+	ui._trade_percentage(0, false, 10)
+	check(ui.game.state.shares[0] == 1, "ten percent sale has a five-share minimum")
+	ui._trade_percentage(0, false, 1)
+	check(ui.game.state.shares[0] == 0, "one percent sale has a one-share minimum")
+	ui.game.state = original
+
+func test_sale_total(ui) -> void:
+	var original: Dictionary = ui.game.state.duplicate(true)
+	ui.game.state.inventory[0] = 123.45
+	ui._switch_tab("Sites")
+	var sales = ui.content.get_child(0).get_child(0)
+	var button: Button = sales.get_child(sales.get_child_count() - 1)
+	check(button.text == "Sell stored finds for $123.45", "sell button displays the stored total")
+	ui.game.state = original
+
+func test_dinosaur_display(ui) -> void:
+	var original: Dictionary = ui.game.state.duplicate(true)
+	var site: Dictionary = ui.game.state.sites[8]
+	site.owned = true
+	site.investigation = 12.0
+	site.investigation_species = "T. rex"
+	ui._switch_tab("Sites")
+	var text: String = ui.content.get_child(9).get_child(0).get_child(1).text
+	check("Living T. rex, Triceratops, Iguanodon" in text and "Investigating T. rex remains" in text, "dinosaur site identifies living species and investigated remains")
+	site.investigation = 0.0
+	site.police_report = "historic"
+	ui._switch_tab("Sites")
+	text = ui.content.get_child(9).get_child(0).get_child(1).text
+	check("historic T. rex remains" in text, "closed dinosaur investigation names the species")
+	ui.game.state = original
+
+func test_promotion_display(ui) -> void:
+	var original: Dictionary = ui.game.state.duplicate(true)
+	var person: Dictionary = ui.game.state.people[0]
+	person.experience = 11.0
+	ui._select_person(int(person.id))
+	ui._switch_tab("Crew")
+	var text: String = ui.content.get_child(1).get_child(0).get_child(1).text
+	check("Sifter" in text and "Promoted from Rookie" in text and "Next rank: Prospector" in text, "crew details show the earned rank and next promotion")
+	ui._save()
+	var reloaded = preload("res://scripts/game.gd").new()
+	check(reloaded.load_game() and preload("res://scripts/crew.gd").current_title(reloaded.state.people[0]) == "Sifter", "promotion remains after saving and loading")
+	ui.game.state = original
+	ui.selected_person = -1
+	ui._save()
+
 func test_backup(ui) -> void:
 	var backup_path = "user://test_backup.json"
 	ui.game.state.cash = 1234.0
@@ -309,6 +541,10 @@ func test_v2_save(game) -> void:
 	legacy.erase("pending_discoveries")
 	legacy.erase("completed_sites")
 	_to_v3(legacy)
+	legacy.sites.resize(7)
+	legacy.inventory.resize(19)
+	for site in legacy.sites:
+		site.finds.resize(19)
 	legacy.sites[0].finds[0] = 2
 	var file = FileAccess.open(game.SAVE_PATH, FileAccess.WRITE)
 	check(file != null, "version 2 test save opens")
@@ -353,7 +589,7 @@ func test_legacy_save(game) -> void:
 	check(game.state.inventory[0] == 42 and game.state.sites[3].finds[0] == 3, "legacy inventory and historical finds remain")
 	check(game.state.people.size() == 4 and game.state.people[0].site == 3 and game.state.sites[3].investigation == 10, "legacy assignment and investigation remain")
 	check(game.crew_counts()[3] == 3 and game.state.people[3].site == -1, "migration trims crews over the site maximum")
-	check(game.state.sites.size() == 7 and not game.state.sites[5].owned and game.state.inventory[7] == 0, "new sites and finds start empty")
+	check(game.state.sites.size() == preload("res://scripts/game_data.gd").SITES.size() and not game.state.sites[5].owned and game.state.inventory[7] == 0, "new sites and finds start empty")
 	check(game.save_game(), "migrated save persists")
 	var reloaded = game.get_script().new()
 	check(reloaded.load_game() and reloaded.state.sites[3].finds[0] == 3 and reloaded.state.inventory[0] == 42, "migrated save reloads without losing data")

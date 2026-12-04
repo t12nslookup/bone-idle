@@ -31,6 +31,9 @@ func _initialize() -> void:
 	test_mythical_and_property()
 	test_market_accounting()
 	test_delayed_automation()
+	test_planets_and_scaling()
+	test_worker_scaling()
+	test_promotions()
 	if failures == 0:
 		print("All Bone Idle tests passed.")
 	quit(1 if failures else 0)
@@ -40,6 +43,175 @@ func test_offline() -> void:
 	check(is_equal_approx(game.offline_seconds(0), 0.0), "zero offline time")
 	check(game.offline_seconds(999999) == 999999, "offline elapsed time is not capped")
 	check(is_equal_approx(game.offline_seconds(-10), 0), "negative offline time")
+
+func test_planets_and_scaling() -> void:
+	var game = Game.new()
+	game.state.cash = 1000000000
+	game.state.earned = 1000000000
+	check(not game.buy_site(3), "moon site requires its own shuttle")
+	check(game.buy_vehicle(0) and game.buy_site(3), "moon shuttle unlocks the moon site")
+	check(not game.buy_site(4), "moon shuttle cannot serve Mars")
+	game.state.store[12] = true
+	check(not game._property_plan_valid({"kind": "new", "site": 4, "remaining": 60.0}), "property automation cannot bypass shuttle requirements")
+	check(not game.buy_vehicle(4), "bear shuttle requires its reputation drive")
+	game.state.points = 1000
+	check(game.buy_store(13) and game.buy_vehicle(4) and game.buy_site(7), "bear drive and shuttle unlock bear site")
+	check(not game.buy_vehicle(5), "dinosaur shuttle requires its crystal")
+	check(game.buy_store(14) and game.buy_vehicle(5) and game.buy_site(8), "crystal and shuttle unlock dinosaur site")
+	check(game.buy_site(1), "buy a site for its initial price")
+	check(game.sell_site(1) and is_equal_approx(game.site_buy_price(1), 550.0 * 1.05), "site price rises five percent after a purchase")
+	game.state.earned = 1000
+	check(game.prestige() and game.state.site_purchases[1] == 1 and not game.state.vehicles[0], "site history and unlocks persist but shuttles reset")
+	check(is_equal_approx(game.site_buy_price(1), 550.0 * sqrt(2.0) * 1.05) and game.has_store("bear_drive"), "inflation and drive persist across companies")
+
+	var dinosaur = Game.new()
+	dinosaur.rng.seed = 123456
+	dinosaur.state.upgrades[1] = 100
+	for _i in 10000:
+		if dinosaur.state.sites[8].searched >= Data.SITES[8].searches:
+			dinosaur.state.sites[8].searched = 0
+		dinosaur._search(dinosaur.state.people[0], 8)
+	check(dinosaur.state.sites[8].human_finds > 0 and dinosaur.state.sites[8].investigation > 0, "sapient dinosaur remains prompt police")
+	check(dinosaur.state.sites[8].investigation_species in Data.DINOSAURS, "investigations identify a real dinosaur species")
+	var human_value: float = dinosaur.state.inventory[29]
+	var total = dinosaur.sell_inventory()
+	check(human_value > 0 and total >= human_value and dinosaur.state.earned == total, "rare human remains on Dinosaur Planet are sellable")
+
+	var fast = Game.new()
+	fast.state.cash = 100000
+	fast.state.sites[7].owned = true
+	fast.hire_agency(1)
+	fast.hire_agency(2)
+	for person in fast.state.people:
+		person.site = 7
+	fast.state.shares[2] = 1000
+	fast.advance(2)
+	check(fast.state.sites[7].searched > 6, "fast workers can perform multiple searches per second")
+	fast.state.shares[4] = 1000000
+	check(fast.searcher_lunch() == 5.0 and fast.lunch_length(0) == 5.0, "lunch shares preserve a five-second minimum for everyone")
+	var interrupted = Game.new()
+	interrupted.rng.seed = 12345
+	interrupted.state.cash = 100000
+	interrupted.state.shares[2] = 1000000
+	for _i in 200:
+		interrupted.advance(1)
+		if interrupted.state.sites[0].investigation > 0:
+			break
+	check(interrupted.state.sites[0].investigation > 0 and interrupted.state.sites[0].searched < Data.SITES[0].searches and interrupted.state.people[0].progress == 0, "a police investigation interrupts high-speed searches immediately")
+
+func test_worker_scaling() -> void:
+	var game = Game.new()
+	var rookie = Crew.make_person(1, "Rookie", 0, 1.0, 0.3, 25.0, 65.0)
+	var expert = Crew.make_person(2, "Expert", 4, 1.0, 0.3, 25.0, 65.0)
+	check(is_equal_approx(game.worker_find_chance(rookie), Crew.find_base(rookie)) and is_equal_approx(game.worker_rare_chance(rookie), Crew.rare_base(rookie)), "unupgraded find chances match base skills")
+	check(is_equal_approx(game.worker_duration(rookie), Crew.seconds_base(rookie)), "unupgraded speed matches base skill")
+	game.state.upgrades[0] = 1
+	game.state.upgrades[1] = 1
+	var early_find_gain = game.worker_find_chance(rookie) - Crew.find_base(rookie)
+	var early_rare_gain = game.worker_rare_chance(rookie) - Crew.rare_base(rookie)
+	game.state.upgrades[0] = 100
+	game.state.upgrades[1] = 100
+	var find_before = game.worker_find_chance(rookie)
+	var rare_before = game.worker_rare_chance(rookie)
+	game.state.upgrades[0] = 101
+	game.state.upgrades[1] = 101
+	check(game.worker_find_chance(rookie) > find_before and game.worker_find_chance(rookie) - find_before < early_find_gain, "find upgrades improve with diminishing returns")
+	check(game.worker_rare_chance(rookie) > rare_before and game.worker_rare_chance(rookie) - rare_before < early_rare_gain, "rare-find upgrades improve with diminishing returns")
+	game.state.upgrades[0] = 1000000
+	game.state.upgrades[1] = 1000000
+	var rookie_find_limit = Crew.find_base(rookie) + 0.75 * (0.95 - Crew.find_base(rookie))
+	var rookie_rare_limit = Crew.rare_base(rookie) + 0.75 * (0.9 - Crew.rare_base(rookie))
+	check(game.worker_find_chance(rookie) < rookie_find_limit and game.worker_find_chance(expert) > game.worker_find_chance(rookie) + 0.05, "extreme find upgrades preserve meaningful skill differences")
+	check(game.worker_rare_chance(rookie) < rookie_rare_limit and game.worker_rare_chance(expert) > game.worker_rare_chance(rookie) + 0.04, "extreme rare upgrades preserve meaningful skill differences")
+	rookie.start_find = 0.95
+	rookie.start_rare = 0.9
+	check(is_equal_approx(game.worker_find_chance(rookie), 0.95) and is_equal_approx(game.worker_rare_chance(rookie), 0.9), "already capped base chances stay finite")
+
+	game.state.upgrades[3] = 1
+	var first_speed = game.worker_duration(expert)
+	game.state.upgrades[3] = 2
+	var early_speed_gain = first_speed - game.worker_duration(expert)
+	game.state.upgrades[3] = 100
+	var later_speed = game.worker_duration(expert)
+	game.state.upgrades[3] = 101
+	check(later_speed - game.worker_duration(expert) < early_speed_gain, "speed upgrades have diminishing returns")
+	game.state.shares[2] = 1000000
+	expert.boost_left = 10
+	check(first_speed < Crew.seconds_base(expert) and later_speed < first_speed and game.worker_duration(expert) < later_speed and game.worker_duration(expert) > 0.5, "speed boosts approach but never cross half a second")
+
+	var online = Game.new()
+	var offline = Game.new()
+	for instance in [online, offline]:
+		instance.state.cash = 100000
+		instance.state.sites[7].owned = true
+		instance.hire_agency(1)
+		instance.hire_agency(2)
+		instance.state.shares[2] = 1000000
+		instance.rng.seed = 789
+		for person in instance.state.people:
+			person.site = 7
+			person.progress = 100.0
+	online.advance(1)
+	offline.advance_offline(1)
+	for person in online.state.people:
+		check(person.searches <= 2, "each worker performs at most two searches in a second, even with saved progress")
+	check(online.state.sites == offline.state.sites and online.state.inventory == offline.state.inventory, "high-speed online and offline searches match")
+
+func test_promotions() -> void:
+	var game = Game.new()
+	var person: Dictionary = game.state.people[0]
+	person.experience = 10.30
+	check(Crew.current_title(person) == "Rookie", "crew stay at their starting rank below the skill threshold")
+	person.experience = 10.31
+	check(Crew.current_title(person) == "Sifter" and person.tier == 0, "reaching the skill threshold promotes an experienced rookie without changing starting tier")
+	check(is_equal_approx(game.worker_salary(person), person.salary * Crew.pay_factor(person) * 1.1), "promotion adds a ten-percent raise to skill-based pay")
+	game.state.upgrades[0] = 100
+	game.state.upgrades[1] = 100
+	game.state.upgrades[3] = 100
+	game.state.shares[2] = 1000000
+	check(Crew.current_title(person) == "Sifter", "company upgrades and shares do not affect rank")
+
+	var exceptional = Crew.make_person(2, "Exceptional", 0, 1.0, 1.8, 25.0, 65.0)
+	exceptional.experience = 18.0
+	check(Crew.current_title(exceptional) == "Astro-excavator" and Crew.promotion_tier(exceptional) == 4, "exceptional growth can earn every rank")
+	check(Crew.certificate(exceptional).title == "Astro-excavator", "retirement certificates show the earned rank")
+	game.state.upgrades = [0, 0, 0, 0, 0]
+	check(is_equal_approx(game.worker_salary(exceptional), exceptional.salary * Crew.pay_factor(exceptional) * pow(1.1, 4)), "successive promotion raises compound")
+
+	var gifted = Crew.make_person(3, "Gifted", 0, 1.2, 0.0, 25.0, 65.0)
+	gifted.experience = 0.999
+	check(Crew.current_title(gifted) == "Rookie", "high starting skill still requires one experience year")
+	gifted.experience = 1.0
+	check(Crew.promotion_tier(gifted) > 0, "qualifying personal skill earns promotion at one experience year")
+	var hired_expert = Crew.make_person(4, "Hired expert", 4, 0.85, 0.0, 25.0, 65.0)
+	hired_expert.experience = 20.0
+	check(Crew.promotion_tier(hired_expert) == 4, "workers never lose their starting rank")
+
+	var online = Game.new()
+	var offline = Game.new()
+	for instance in [online, offline]:
+		instance.state.cash = 100000.0
+		instance.state.people[0].site = -1
+		instance.state.people[0].experience = 10.3045
+	online.advance(20)
+	offline.advance_offline(20)
+	check(Crew.current_title(online.state.people[0]) == "Sifter" and Crew.current_title(offline.state.people[0]) == "Sifter", "promotion occurs both online and offline")
+	check(absf(online.state.cash - offline.state.cash) < 0.00001 and absf(online.worker_salary(online.state.people[0]) - offline.worker_salary(offline.state.people[0])) < 0.00001, "offline fast-forward charges the promotion raise at the same time as online")
+	var unpaid = Game.new()
+	unpaid.state.cash = 0.0
+	unpaid.state.people[0].experience = 10.3045
+	check(unpaid._ticks_until_retirement() > 100, "unpaid workers do not repeatedly force short offline chunks at a promotion threshold")
+
+	var training = Game.new()
+	training.state.cash = 100000
+	training.state.points = 100
+	training.buy_store(8)
+	var trainee = Crew.make_person(0, "Trainee", 0, 1.2, 0.3, 25.0, 65.0)
+	training._add_person(trainee)
+	trainee.experience = 0.999
+	training.assign_training(int(trainee.id))
+	training.advance(2)
+	check(Crew.current_title(trainee) == "Sifter", "training experience can earn a promotion")
 
 func test_offline_simulation() -> void:
 	var game = Game.new()
@@ -198,8 +370,8 @@ func test_location_finds() -> void:
 				common += count
 		check(common > 0 and rare > 0, "%s has common and rare discoveries" % pool)
 		check(inventory_total > 0 and game.sell_inventory() == inventory_total, "%s discoveries can be stored and sold" % pool)
-		check(site.human_finds > 0 if pool == "earth" else site.human_finds == 0, "%s applies the correct human discovery rule" % pool)
-		check(site.investigation == 0 if pool != "earth" else site.investigation > 0, "%s applies the correct investigation rule" % pool)
+		check(site.human_finds > 0 if pool in ["earth", "dinosaur"] else site.human_finds == 0, "%s applies the correct investigation rule" % pool)
+		check(site.investigation > 0 if pool in ["earth", "dinosaur"] else site.investigation == 0, "%s applies the correct investigation timer" % pool)
 
 func test_prestige_and_market() -> void:
 	var game = Game.new()
@@ -382,14 +554,15 @@ func test_new_progression() -> void:
 func test_training_and_retirement() -> void:
 	var plain = Game.new()
 	var trained = Game.new()
-	for game in [plain, trained]:
-		game.state.cash = 100000
-		game.assign_training(int(game.state.people[0].id))
+	plain.state.cash = 100000
+	check(not plain.assign_training(int(plain.state.people[0].id)), "training requires an employed trainer")
 	trained.state.points = 100
 	trained.buy_store(8)
+	trained.state.cash = 100000
+	trained.assign_training(int(trained.state.people[0].id))
 	plain.advance(100)
 	trained.advance(100)
-	check(is_equal_approx(plain.state.people[0].experience, 100.0 / Crew.YEAR_SECONDS), "training without trainer earns normal experience")
+	check(is_equal_approx(plain.state.people[0].experience, 100.0 / Crew.YEAR_SECONDS), "crew gain experience on the job")
 	check(is_equal_approx(trained.state.people[0].experience, 200.0 / Crew.YEAR_SECONDS), "working trainer doubles training experience")
 	var trainer = trained.role_index("trainer")
 	check(trained.buy_role_upgrade(trainer, "speed"), "trainer can be upgraded with reputation")
@@ -856,7 +1029,7 @@ func test_skill_pay_and_bonuses() -> void:
 	alex.experience = 10.0
 	var raised = game.worker_salary(alex)
 	check(raised > start * 1.03, "experience raises pay")
-	alex.experience = 10.9
+	alex.experience = 10.2
 	check(is_equal_approx(game.worker_salary(alex), raised), "raises apply annually")
 	game.state.cash = 100000.0
 	game.state.points = 100
