@@ -10,6 +10,7 @@ var game = Game.new()
 var tab = "Sites"
 var content: VBoxContainer
 var scroll: ScrollContainer
+var tab_scroll: ScrollContainer
 var cash_label: Label
 var notice_label: Label
 var save_timer = 0.0
@@ -27,6 +28,7 @@ var backup_dialog: FileDialog
 var restore_confirmation: ConfirmationDialog
 var overwrite_confirmation: ConfirmationDialog
 var touch_scrolling = false
+var tutorial_dialog: AcceptDialog
 
 func _ready() -> void:
 	_build_shell()
@@ -40,6 +42,10 @@ func _ready() -> void:
 			_queue_offline_report(report)
 			_save()
 	_refresh()
+	if not save_blocked and not game.state.tutorial_seen:
+		game.state.tutorial_seen = true
+		_save()
+		_show_tutorial()
 
 func _process(delta: float) -> void:
 	if suspended_at > 0.0:
@@ -110,14 +116,19 @@ func _build_shell() -> void:
 	column.add_child(notice_panel)
 	notice_content = VBoxContainer.new()
 	notice_panel.add_child(notice_content)
+	tab_scroll = ScrollContainer.new()
+	tab_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	tab_scroll.scroll_deadzone = 8
+	column.add_child(tab_scroll)
 	var tabs = HBoxContainer.new()
+	tabs.mouse_filter = Control.MOUSE_FILTER_PASS
+	tabs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tabs.add_theme_constant_override("separation", 3)
-	column.add_child(tabs)
-	for name in ["Sites", "Crew", "Office", "Finds", "Upgrades", "Company"]:
+	tab_scroll.add_child(tabs)
+	for name in ["Sites", "Crew", "Office", "Finds", "Upgrades", "Vehicles", "Company"]:
 		var button = _button(name)
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.add_theme_font_size_override("font_size", 13)
-		button.clip_text = true
 		button.pressed.connect(_switch_tab.bind(name))
 		tabs.add_child(button)
 	scroll = ScrollContainer.new()
@@ -148,6 +159,18 @@ func _build_shell() -> void:
 	overwrite_confirmation.dialog_text = "This replaces the unreadable save with your current session. A copy of the old save will be kept on this device."
 	overwrite_confirmation.confirmed.connect(_overwrite_blocked_save)
 	add_child(overwrite_confirmation)
+	tutorial_dialog = AcceptDialog.new()
+	tutorial_dialog.title = "Welcome to Bone Idle"
+	var tutorial_scroll = ScrollContainer.new()
+	tutorial_scroll.custom_minimum_size = Vector2(260, 250)
+	tutorial_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	tutorial_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var tutorial_text = _label("You've always loved discovering things in the ground. Your friend Alex shares this perfectly normal hobby, so you've started a company in the waste pile beside the local utilities provider's roadworks. Glamorous!\n\nAlex needs paying every second, even while idle, investigating or enjoying a well-earned lunch. That's why your bank balance is already shrinking. Finds go into storage: sell them on Sites to pay the bills. If you're completely broke, try busking.\n\nSites buys and sells digs; Crew hires and assigns people; Office manages specialists; Finds is your collection; Upgrades improves your operation; Vehicles buys shuttles; Company sells your business for reputation and permanent shares. Settings keeps backups and can replay this tutorial.\n\nCrew learn on the job. Eventually you can hire a Trainer, visit other planets, and find things that really shouldn't be in a roadworks pile. Happy digging!", 15, Color("#d8ded2"))
+	tutorial_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tutorial_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tutorial_scroll.add_child(tutorial_text)
+	tutorial_dialog.add_child(tutorial_scroll)
+	add_child(tutorial_dialog)
 
 func _switch_tab(name: String) -> void:
 	tab = name
@@ -170,6 +193,7 @@ func _refresh() -> void:
 		"Office": _office_view()
 		"Finds": _finds_view()
 		"Upgrades": _upgrades_view()
+		"Vehicles": _vehicles_view()
 		"Company": _company_view()
 		"Settings": _settings_view()
 	scroll.set_deferred("scroll_vertical", old_scroll)
@@ -190,6 +214,12 @@ func _settings_view() -> void:
 		_action(numbers, format_name.capitalize(), _set_number_format.bind(format_name), game.state.number_format == format_name)
 	var adverts = _card("ADVERTISEMENTS", "Optional fake ads only: silly pictures, no network and no rewards yet. No real ads or purchases are available.")
 	_action(adverts, "Preview a fake ad", _preview_fake_ad)
+	var help = _card("HELP", "A refresher on digging, wages and the many joys of roadworks.")
+	_action(help, "Replay tutorial", _show_tutorial)
+	_card("CREDITS", "Brought to you by Mr LIMS Limited.\nChief programmer: Jon Adams (Uncle).\nFuture collaborators welcome!")
+
+func _show_tutorial() -> void:
+	tutorial_dialog.popup_centered_ratio(0.85)
 
 func _preview_fake_ad() -> void:
 	var focused = get_viewport().gui_get_focus_owner()
@@ -296,13 +326,15 @@ func _sites_view() -> void:
 	for i in Data.MYTHICAL.size():
 		if game.state.mythical_inventory[i] > 0:
 			sales.add_child(_label("%s: %s" % [Data.MYTHICAL[i].name, money(game.state.mythical_inventory[i])], 14, Color("#d8ded2")))
-	_action(sales, "Sell stored finds", _sell_inventory, stock_value <= 0.0)
+	_action(sales, "Sell stored finds for %s" % money(stock_value), _sell_inventory, stock_value <= 0.0)
 	if game.state.cash < 1.0 and stock_value <= 0.0:
 		_action(sales, "\u266a Go busking for emergency cash \u266a", _busk)
 	for i in Data.SITES.size():
 		var info: Dictionary = Data.SITES[i]
 		var site: Dictionary = game.state.sites[i]
 		var desc = "%s  |  Yield x%.1f\n" % [info.location, info.quality]
+		if info.has("description"):
+			desc += info.description + "\n"
 		if site.owned:
 			var assigned = int(game.crew_counts()[i])
 			var limits: Array = Data.SITE_CREW[i]
@@ -311,14 +343,16 @@ func _sites_view() -> void:
 				desc += "\nNEEDS MORE CREW: no searching until at least %d people are assigned." % limits[0]
 			if site.investigation > 0:
 				desc += "\nPOLICE INVESTIGATION: %ds remaining" % int(ceil(site.investigation))
+				if not site.investigation_species.is_empty():
+					desc += "\nInvestigating %s remains." % site.investigation_species
 			elif not site.police_report.is_empty():
-				desc += "\nPolice report: %s human remains; investigation closed." % site.police_report
+				desc += "\nPolice report: %s %sremains; investigation closed." % [site.police_report, site.investigation_species + " " if not site.investigation_species.is_empty() else ""]
 			elif site.searched >= info.searches:
 				desc += "\nExhausted. Sell and buy again for a fresh site."
 			if site.searched >= info.searches and not site.police_report.is_empty() and site.investigation <= 0:
 				desc += "\nExhausted. Sell and buy again for a fresh site."
-			if info.pool == "earth" or site.human_finds > 0:
-				desc += "\nHuman discoveries: %s" % format_number(site.human_finds)
+			if info.pool in ["earth", "dinosaur"] or site.human_finds > 0:
+				desc += "\nInvestigated remains: %s" % format_number(site.human_finds)
 			for find_id in Data.FINDS.size():
 				if site.finds[find_id] > 0:
 					desc += "\n%s: %s" % [Data.FINDS[find_id].name, format_number(site.finds[find_id])]
@@ -327,8 +361,22 @@ func _sites_view() -> void:
 			_action(box, "Sell site for %s" % money(game.site_sale_value(i)), _sell_site.bind(i), site.investigation > 0)
 		else:
 			desc += "Cost %s  |  unlock at %s company sales" % [money(game.site_buy_price(i)), money(info.unlock)]
+			if not game.has_vehicle_for(info.location):
+				desc += "\nA shuttle for %s is required (Vehicles)." % info.location
 			var box = _card(info.name, desc)
-			_action(box, "Buy site", _buy_site.bind(i), game.state.cash < game.site_buy_price(i) or game.state.earned < info.unlock)
+			_action(box, "Buy site", _buy_site.bind(i), game.state.cash < game.site_buy_price(i) or game.state.earned < info.unlock or not game.has_vehicle_for(info.location))
+
+func _vehicles_view() -> void:
+	_card("SPACE TRAVEL", "Buy a named shuttle with company cash for each planet you want to operate on. Shuttles remain assigned to their destination until the company is sold. Bear Planet and Dinosaur Planet also require permanent reputation-store unlocks.")
+	for i in Data.VEHICLES.size():
+		var vehicle: Dictionary = Data.VEHICLES[i]
+		var locked = vehicle.has("licence") and not game.has_store(vehicle.licence)
+		var description = "%s  |  %s%s" % [vehicle.location, money(vehicle.price), "\nRequires its permanent travel unlock from the reputation store." if locked else ""]
+		var box = _card(vehicle.name, description)
+		if game.state.vehicles[i]:
+			box.add_child(_label("Ready for " + vehicle.location, 15, Color("#9bd48a")))
+		else:
+			_action(box, "Buy shuttle for %s" % money(vehicle.price), _buy_vehicle.bind(i), locked or game.state.cash < vehicle.price)
 
 func _crew_view() -> void:
 	var warnings: Array[String] = []
@@ -345,10 +393,11 @@ func _crew_view() -> void:
 	var description = "Staff: %d / %d. Salaries are paid every second, even while idle or investigating; people only age and improve while paid. Off-planet assignments include danger pay. Each site has a minimum and maximum crew." % [game.state.people.size(), game.staff_capacity()]
 	if not warnings.is_empty():
 		description += "\nWARNING: " + "; ".join(warnings) + "."
-	var intro = _card("YOUR CREW", description + "\nPay rises with skill each year of service. Staff who find at least 14x their pay over ten minutes earn a bonus and a temporary performance boost.")
+	var intro = _card("YOUR CREW", description + "\nAfter one experience year, personal skills count towards promotion. Each rank earned adds a 10% pay rise, on top of existing skill raises. Staff who find at least 14x their pay over ten minutes earn a bonus and a temporary performance boost.")
 	if game.has_store("scheduler"):
 		_action(intro, "Scheduler: %s (tap to turn %s)" % ["ON" if game.state.scheduler_on else "OFF", "off" if game.state.scheduler_on else "on"], _toggle_scheduler)
-		_action(intro, "Training rotation: %s" % ("ON" if game.state.training_rotation else "OFF"), _toggle_training_rotation)
+		if game.role_active(game.role_index("trainer")):
+			_action(intro, "Training rotation: %s" % ("ON" if game.state.training_rotation else "OFF"), _toggle_training_rotation)
 	for person in game.state.people:
 		_person_card(person, counts)
 	var agency = _card("AGENCY", "Hire standard staff with predictable ability. HR candidates (Office tab) vary more and can improve faster.")
@@ -360,7 +409,7 @@ func _crew_view() -> void:
 func _person_card(person: Dictionary, counts: Array) -> void:
 	var id = int(person.id)
 	var site_id = int(person.site)
-	var desc = "%s  |  age %.0f, retires at %.0f\nPay %s/sec\nBase: find %.0f%%  |  rare %.0f%%  |  %.1fs/search\nWith bonuses: find %.0f%%  |  rare %.0f%%  |  %.1fs/search" % [person.title, person.age, person.retire_age, money(game.worker_salary(person)), Crew.find_base(person) * 100, Crew.rare_base(person) * 100, Crew.seconds_base(person), game.worker_find_chance(person) * 100, game.worker_rare_chance(person) * 100, game.worker_duration(person)]
+	var desc = "%s  |  age %.0f, retires at %.0f\nPay %s/sec\nBase: find %.1f%%  |  rare %.1f%%  |  %.2fs/search\nWith bonuses: find %.1f%%  |  rare %.1f%%  |  %.2fs/search" % [Crew.current_title(person), person.age, person.retire_age, money(game.worker_salary(person)), Crew.find_base(person) * 100, Crew.rare_base(person) * 100, Crew.seconds_base(person), game.worker_find_chance(person) * 100, game.worker_rare_chance(person) * 100, game.worker_duration(person)]
 	desc += "\nAssigned: %s" % ("training" if person.training else (Data.SITES[site_id].name if site_id >= 0 else "none"))
 	desc += "\nSkill value bonus: +%.1f%%  |  Mythical find luck: +%.1f%%" % [(game.skill_value_multiplier(person) - 1.0) * 100, (game.mythical_chance(person) / Game.MYTHICAL_CHANCE - 1.0) * 100]
 	if person.boost_left > 0.0:
@@ -370,6 +419,14 @@ func _person_card(person: Dictionary, counts: Array) -> void:
 	var selected = id == selected_person
 	if selected:
 		desc += "\n--- DETAILS ---\nRetires in %.1f years  |  experience %.1f years\nPotential: %s\nBonuses earned: %s  |  searches: %s  |  finds: %s  |  value found: %s" % [Crew.years_left(person), person.experience, Crew.potential_label(person) if game.state.aptitude else "unknown (aptitude testing in Office)", format_number(person.bonuses), format_number(person.searches), format_number(_total_found(person.found)), money(person.found_value)]
+		var rank = Crew.promotion_tier(person)
+		if rank > int(person.tier):
+			desc += "\nPromoted from %s." % person.title
+		if rank + 1 < Data.STAFF.size():
+			var progress = 100.0 * Crew.promotion_score(person) / (Crew.PROMOTION_THRESHOLD * Crew.agency_score(rank + 1))
+			desc += "\nNext rank: %s (%.1f%% of required personal skill; at least one experience year)." % [Data.STAFF[rank + 1].title, minf(progress, 100.0)]
+		else:
+			desc += "\nHighest rank attained."
 		for i in Data.FINDS.size():
 			if person.found[i] > 0:
 				desc += "\n%s: %s" % [Data.FINDS[i].name, format_number(person.found[i])]
@@ -379,7 +436,8 @@ func _person_card(person: Dictionary, counts: Array) -> void:
 		box.add_child(_label("The scheduler controls this assignment.", 14, Color("#e7bd77")))
 	else:
 		_action(box, "Unassign", _assign.bind(id, -1), site_id == -1 and not person.training)
-		_action(box, "Assign to training", _assign_training.bind(id), person.training)
+		if game.role_active(game.role_index("trainer")):
+			_action(box, "Assign to training", _assign_training.bind(id), person.training)
 		for s in Data.SITES.size():
 			if game.state.sites[s].owned:
 				var full = counts[s] >= Data.SITE_CREW[s][1] and site_id != s
@@ -508,11 +566,18 @@ func _company_view() -> void:
 		_action(box, "Cancel", _confirm_prestige.bind(false))
 	else:
 		_action(box, "Sell company for %s reputation" % format_number(reward), _confirm_prestige.bind(true), reward < 1)
-	_card("STOCK MARKET", "Spend reputation on permanent shares. Prices fluctuate over time. Current sale-value bonus: +%s%%." % format_number((game.portfolio_multiplier() - 1.0) * 100))
+	_card("STOCK MARKET", "Spend reputation on permanent shares. Prices fluctuate over time. Buy percentages use the number currently affordable; sell percentages use current holdings. 1%% and 10%% trade at least 1 and 5 shares respectively. Current sale-value bonus: +%s%%." % format_number((game.portfolio_multiplier() - 1.0) * 100))
 	for i in Data.STOCKS.size():
 		var info: Dictionary = Data.STOCKS[i]
 		var price = game.stock_price(i, Time.get_unix_time_from_system())
-		var description = "Price: %s reputation  |  Owned: %s\nEach share adds %d%% %s." % [format_number(price), format_number(game.state.shares[i]), int(info.bonus * 100), "search speed" if info.effect == "speed" else "sale value"]
+		var effect = "A purely tradeable share. Tea may taste slightly more cheerful."
+		if info.effect == "speed":
+			effect = "Each share adds 5% speed-upgrade strength, approaching 0.5s per search."
+		elif info.effect == "value":
+			effect = "Each share adds %d%% sale value." % int(info.bonus * 100)
+		elif info.effect == "lunch":
+			effect = "Each share helps shorten everyone's lunch breaks, to a minimum of 5 seconds."
+		var description = "Price: %s reputation  |  Owned: %s\n%s" % [format_number(price), format_number(game.state.shares[i]), effect]
 		if game.has_store("analyst"):
 			var last_price = int(game.state.analyst_prices[i])
 			if last_price == 0:
@@ -535,10 +600,10 @@ func _company_view() -> void:
 				var average: float = game.state.share_costs[i] / known
 				var profit: float = price * known - game.state.share_costs[i]
 				var outcome = "break even" if is_zero_approx(profit) else ("%s %s reputation" % ["profit" if profit > 0 else "loss", format_number(absf(profit), 2)])
-				description += "\n%sAverage paid: %s per share. %s selling %s known-price shares at the current price would %s." % ["Newer shares: " if unknown > 0 else "", format_number(average, 2), "After selling the older shares," if unknown > 0 else "Currently,", format_number(known), outcome]
+				description += "\n%sKnown shares: %s; total paid: %s reputation (average %s each). Current sale value: %s reputation; %s." % ["After selling older shares first: " if unknown > 0 else "", format_number(known), format_number(game.state.share_costs[i], 2), format_number(average, 2), format_number(price * known, 2), outcome]
 		var stock = _card(info.name, description)
-		_trade_row(stock, "Buy", true, i, [["+1", 1, game.state.points < price], ["+5", 5, game.state.points < price * 5], ["Max", 0, game.state.points < price]])
-		_trade_row(stock, "Sell", false, i, [["-1", 1, game.state.shares[i] < 1], ["-5", 5, game.state.shares[i] < 5], ["All", 0, game.state.shares[i] < 1]])
+		_trade_row(stock, "Buy", true, i, price)
+		_trade_row(stock, "Sell", false, i, price)
 	_card("REPUTATION STORE", "Permanent purchases made with reputation. They remain when you sell the company.")
 	for i in Data.STORE.size():
 		var item: Dictionary = Data.STORE[i]
@@ -547,7 +612,7 @@ func _company_view() -> void:
 			store_box.add_child(_label("Owned", 15, Color("#9bd48a")))
 		else:
 			_action(store_box, "Buy for %d reputation" % item.cost, _buy_store.bind(i), game.state.points < item.cost)
-func _trade_row(box: VBoxContainer, caption: String, buying: bool, stock_id: int, options: Array) -> void:
+func _trade_row(box: VBoxContainer, caption: String, buying: bool, stock_id: int, price: int) -> void:
 	var row = HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_PASS
 	row.add_theme_constant_override("separation", 4)
@@ -555,11 +620,12 @@ func _trade_row(box: VBoxContainer, caption: String, buying: bool, stock_id: int
 	var label = _label(caption, 15, Color("#d8ded2"))
 	label.custom_minimum_size.x = 50
 	row.add_child(label)
-	for option in options:
+	var available = int(game.state.points / price) if buying else int(game.state.shares[stock_id])
+	for option in [["1%", 1, 1], ["10%", 10, 5], ["Max", 100, 1]]:
 		var button = _button(option[0])
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		button.disabled = option[2]
-		button.pressed.connect(_trade.bind(stock_id, buying, option[1]))
+		button.disabled = available < option[2]
+		button.pressed.connect(_trade_percentage.bind(stock_id, buying, option[1]))
 		row.add_child(button)
 
 func _changed(text: String) -> void:
@@ -577,6 +643,10 @@ func _busk() -> void:
 
 func _buy_site(i: int) -> void:
 	if game.buy_site(i): _changed("Site purchased.")
+
+func _buy_vehicle(i: int) -> void:
+	if game.buy_vehicle(i): _changed("Shuttle purchased.")
+	else: _changed("Shuttle could not be purchased.")
 
 func _sell_site(i: int) -> void:
 	if game.sell_site(i): _changed("Site sold; assigned workers are now unassigned.")
@@ -656,6 +726,15 @@ func _prestige() -> void:
 
 func _trade(i: int, buying: bool, quantity: int = 1) -> void:
 	if game.trade_stock(i, buying, Time.get_unix_time_from_system(), quantity):
+		_changed("Share %s." % ("purchased" if buying else "sold"))
+	else:
+		_changed("Trade could not be completed; the price may have changed.")
+
+func _trade_percentage(i: int, buying: bool, percent: int) -> void:
+	var timestamp = Time.get_unix_time_from_system()
+	var available = int(game.state.points / game.stock_price(i, timestamp)) if buying else int(game.state.shares[i])
+	var quantity = available if percent == 100 else maxi(1 if percent == 1 else 5, int(floor(available * percent / 100.0)))
+	if game.trade_stock(i, buying, timestamp, quantity):
 		_changed("Share %s." % ("purchased" if buying else "sold"))
 	else:
 		_changed("Trade could not be completed; the price may have changed.")

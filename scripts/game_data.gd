@@ -2,18 +2,31 @@ extends RefCounted
 
 # These values are deliberately kept separate from the simulation for balancing.
 const SITES = [
-	{"name": "Utilities waste pile", "location": "Earth", "pool": "earth", "price": 0, "unlock": 0, "searches": 180, "quality": 1.0, "pay_multiplier": 1.0},
+	{"name": "Utilities waste pile", "location": "Earth", "pool": "earth", "price": 100, "unlock": 0, "searches": 180, "quality": 1.0, "pay_multiplier": 1.0},
 	{"name": "Construction dig", "location": "Earth", "pool": "earth", "price": 550, "unlock": 700, "searches": 260, "quality": 1.8, "pay_multiplier": 1.0},
 	{"name": "Archaeological site", "location": "Earth", "pool": "earth", "price": 3000, "unlock": 4000, "searches": 400, "quality": 3.2, "pay_multiplier": 1.0},
 	{"name": "Moon crater", "location": "Moon", "pool": "moon", "price": 16000, "unlock": 20000, "searches": 550, "quality": 7.0, "pay_multiplier": 2.0},
 	{"name": "Martian badlands", "location": "Mars", "pool": "mars", "price": 85000, "unlock": 100000, "searches": 800, "quality": 16.0, "pay_multiplier": 3.0},
 	{"name": "Mercury basin", "location": "Mercury", "pool": "mercury", "price": 400000, "unlock": 500000, "searches": 1000, "quality": 32.0, "pay_multiplier": 4.0},
 	{"name": "Venus highlands", "location": "Venus", "pool": "venus", "price": 2000000, "unlock": 2500000, "searches": 1300, "quality": 65.0, "pay_multiplier": 5.0},
+	{"name": "Bear picnic grounds", "location": "Bear Planet", "pool": "bear", "price": 10000000, "unlock": 12000000, "searches": 1600, "quality": 130.0, "pay_multiplier": 6.0},
+	{"name": "Dinosaur city outskirts", "location": "Dinosaur Planet", "pool": "dinosaur", "description": "Living T. rex, Triceratops, Iguanodon and other dinosaurs share this spacefaring city.", "price": 50000000, "unlock": 60000000, "searches": 2000, "quality": 260.0, "pay_multiplier": 7.0},
 ]
+
+const DINOSAURS = ["T. rex", "Triceratops", "Iguanodon", "Stegosaurus", "Brachiosaurus", "Velociraptor"]
 
 # Minimum and maximum crew per site, in the same order as SITES. A site with fewer than
 # its minimum crew cannot be searched.
-const SITE_CREW = [[1, 2], [1, 3], [1, 4], [2, 3], [2, 3], [2, 3], [3, 4]]
+const SITE_CREW = [[1, 2], [1, 3], [1, 4], [2, 3], [2, 3], [2, 3], [3, 4], [3, 4], [3, 5]]
+
+const VEHICLES = [
+	{"location": "Moon", "name": "Moonbeam Shuttle", "price": 25000},
+	{"location": "Mars", "name": "Red Rover", "price": 150000},
+	{"location": "Mercury", "name": "Toastmaster", "price": 700000},
+	{"location": "Venus", "name": "Cloud Hopper", "price": 3500000},
+	{"location": "Bear Planet", "name": "The Honey Express", "price": 18000000, "licence": "bear_drive"},
+	{"location": "Dinosaur Planet", "name": "The Cretaceous Cruiser", "price": 90000000, "licence": "time_crystal"},
+]
 
 # Staff entries are the standard agency tiers and the baseline for randomly generated candidates.
 const STAFF = [
@@ -45,13 +58,26 @@ const FINDS = [
 	{"name": "Alien mirror", "value": 300, "weight": 25, "rare": true, "pools": ["moon", "mars", "mercury", "venus"]},
 	{"name": "Basalt fragment", "value": 12, "weight": 45, "rare": false, "pools": ["venus"]},
 	{"name": "Heat shield fragment", "value": 35, "weight": 25, "rare": false, "pools": ["mercury", "venus"]},
+	{"name": "Teddy bear", "value": 80, "weight": 35, "rare": false, "pools": ["bear"]},
+	{"name": "Toy blocks", "value": 45, "weight": 25, "rare": false, "pools": ["bear"]},
+	{"name": "Shiny rainbow rock", "value": 70, "weight": 25, "rare": false, "pools": ["bear"]},
+	{"name": "Book: The Little Bear's Big Picnic", "value": 100, "weight": 15, "rare": false, "pools": ["bear"]},
+	{"name": "Book: An Accountant's Guide to Honey", "value": 500, "weight": 35, "rare": true, "pools": ["bear"]},
+	{"name": "Clockwork bear toy", "value": 900, "weight": 20, "rare": true, "pools": ["bear"]},
+	{"name": "Glittering honey crystal", "value": 1200, "weight": 10, "rare": true, "pools": ["bear"]},
+	{"name": "Dinosaur pet's bone", "value": 80, "weight": 35, "rare": false, "pools": ["dinosaur"]},
+	{"name": "Dinosaur lunchbox", "value": 100, "weight": 30, "rare": false, "pools": ["dinosaur"]},
+	{"name": "Dinosaur circuit board", "value": 150, "weight": 25, "rare": false, "pools": ["dinosaur"]},
+	{"name": "Ancient human remains", "value": 2000, "weight": 2, "rare": true, "pools": ["dinosaur"]},
+	{"name": "Dinosaur starship engine", "value": 1800, "weight": 30, "rare": true, "pools": ["dinosaur"]},
+	{"name": "Dinosaur quantum excavator", "value": 2500, "weight": 20, "rare": true, "pools": ["dinosaur"]},
 ]
 
 const UPGRADES = [
-	{"name": "Better sieves", "description": "+4% chance of finding an item per level (searchers want 5% more pay)", "base": 150},
-	{"name": "Specialist training", "description": "+3% rare-find chance per level (searchers want 5% more pay)", "base": 300},
+	{"name": "Better sieves", "description": "Improve find chance with diminishing returns (searchers want 5% more pay per level)", "base": 150},
+	{"name": "Specialist training", "description": "Improve rare-find chance with diminishing returns (searchers want 5% more pay per level)", "base": 300},
 	{"name": "Market contacts", "description": "+20% sale value per level", "base": 250},
-	{"name": "Power tools", "description": "Search 10% faster per level (searchers want 5% more pay)", "base": 400},
+	{"name": "Power tools", "description": "Improve search speed towards 0.5s per search (searchers want 5% more pay per level)", "base": 400},
 	{"name": "Canteen", "description": "Searcher lunch breaks 15% shorter per level", "base": 200},
 ]
 
@@ -59,6 +85,8 @@ const STOCKS = [
 	{"name": "Bone Exchange", "base": 2, "bonus": 0.05, "effect": "value"},
 	{"name": "Orbital Logistics", "base": 5, "bonus": 0.15, "effect": "value"},
 	{"name": "Swift Shovels", "base": 5, "bonus": 0.05, "effect": "speed"},
+	{"name": "Smiley Exchange", "base": 8, "bonus": 0.0, "effect": "trading"},
+	{"name": "Lunchbox Collective", "base": 10, "bonus": 0.01, "effect": "lunch"},
 ]
 
 const MYTHICAL = [
@@ -69,6 +97,8 @@ const MYTHICAL = [
 	{"name": "The red wanderer's helmet", "site": 4, "value": 1000000},
 	{"name": "The sunward whispering disc", "site": 5, "value": 5000000},
 	{"name": "The cloud kingdom's teapot", "site": 6, "value": 25000000},
+	{"name": "The ever-hugging teddy", "site": 7, "value": 125000000},
+	{"name": "The tyrant lizard's tea cosy", "site": 8, "value": 625000000},
 ]
 
 # Permanent purchases made with reputation. Save files use these indices: append new items.
@@ -86,6 +116,8 @@ const STORE = [
 	{"id": "property_automation", "name": "Property automation", "cost": 20, "description": "Allows the property manager to replace exhausted sites automatically, with a warning before buying."},
 	{"id": "auto_replace", "name": "Advanced recruitment", "cost": 20, "description": "Allows HR to replace a worker with a substantially better candidate after a 60-second warning."},
 	{"id": "property_development", "name": "Property development", "cost": 20, "description": "Allows the property manager to buy newly available sites after a 60-second warning."},
+	{"id": "bear_drive", "name": "Interplanetary drive", "cost": 100, "description": "Permanently unlocks travel to Bear Planet. A shuttle is also required."},
+	{"id": "time_crystal", "name": "Time-dilation crystal", "cost": 250, "description": "Permanently unlocks travel to the living Dinosaur Planet. A shuttle is also required."},
 ]
 
 # Office staff employed through the store. Wages are per second; intervals are base seconds between actions.
