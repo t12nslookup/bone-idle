@@ -111,7 +111,7 @@ const STORE = [
 	{"id": "seller_offline", "name": "Seller's remote working", "cost": 20, "description": "Allows the Seller to work and earn wages while you are away."},
 	{"id": "property_offline", "name": "Property manager's remote working", "cost": 20, "description": "Allows the property manager to work and earn wages while you are away."},
 	{"id": "analyst", "name": "Stock market analyst", "cost": 20, "description": "Reviews price levels and movements, and estimates profit or loss from known purchase prices. Never trades shares."},
-	{"id": "trainer", "name": "Trainer", "cost": 20, "description": "Doubles the experience gained by crew assigned to training while the trainer is working."},
+	{"id": "trainer", "name": "Trainer", "cost": 20, "description": "Crew assigned to training gain 3.2 times their normal experience while the trainer is working."},
 	{"id": "auto_hire", "name": "Automatic recruitment", "cost": 20, "description": "HR hires the best affordable candidate for open dig vacancies after a 60-second warning."},
 	{"id": "property_automation", "name": "Property automation", "cost": 20, "description": "Allows the property manager to replace exhausted sites automatically, with a warning before buying."},
 	{"id": "auto_replace", "name": "Advanced recruitment", "cost": 20, "description": "Allows HR to replace a worker with a substantially better candidate after a 60-second warning."},

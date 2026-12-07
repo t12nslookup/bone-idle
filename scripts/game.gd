@@ -4,7 +4,7 @@ const Data = preload("res://scripts/game_data.gd")
 const Crew = preload("res://scripts/crew.gd")
 const SAVE_PATH = "user://bone_idle_save.json"
 const RESTORE_PATH = "user://bone_idle_restore.tmp"
-const SAVE_VERSION = 13
+const SAVE_VERSION = 14
 const V11_SITE_COUNT = 7
 const V11_FIND_COUNT = 19
 const V11_STOCK_COUNT = 3
@@ -32,6 +32,8 @@ const CANDIDATE_COUNT = 3
 const REFRESH_COST = 100.0
 const APTITUDE_COST = 500.0
 const MAX_RETIREMENTS = 20
+const TRAINING_MULTIPLIER = 3.2
+const TRAINING_UPGRADE = 0.2
 const REFRESH_DECAY_SECONDS = 600.0
 const MYTHICAL_CHANCE = 1.0 / 500000.0
 const AUTOMATION_DELAY = 60.0
@@ -133,7 +135,7 @@ func new_game(points: int = 0, shares: Array = [], companies: int = 0) -> void:
 func _new_roles() -> Array:
 	var roles = []
 	for _role in Data.ROLES:
-		roles.append({"speed": 0, "lunch": 0, "timer": 0.0, "clock": 0.0, "eating": false, "left": 0.0, "employed": false, "age": 35.0, "retire_age": 65.0})
+		roles.append({"speed": 0, "lunch": 0, "timer": 0.0, "clock": 0.0, "eating": false, "left": 0.0, "employed": false, "age": 35.0, "retire_age": 65.0, "start_age": 35.0})
 	return roles
 
 func _add_person(person: Dictionary) -> void:
@@ -197,6 +199,8 @@ func load_game(path: String = SAVE_PATH) -> bool:
 		_migrate_v11()
 	if state.version == 12:
 		_migrate_v12()
+	if state.version == 13:
+		_migrate_v13()
 	last_error = ""
 	return true
 
@@ -465,7 +469,12 @@ func _migrate_v11() -> void:
 func _migrate_v12() -> void:
 	for site in state.sites:
 		site.investigation_species = ""
-	state.version = SAVE_VERSION
+	state.version = 13
+
+func _migrate_v13() -> void:
+	for role in state.roles:
+		role.start_age = minf(35.0, role.age)
+	state.version = 14
 
 func _valid_save(data: Variant) -> bool:
 	if not data is Dictionary or not _whole(data.get("version"), 1, SAVE_VERSION):
@@ -652,6 +661,8 @@ func _valid_roles(roles: Variant, version: int) -> bool:
 			return false
 		if version >= 9 and (not role.get("employed") is bool or not _number(role.get("age"), 0, 1000) or not _number(role.get("retire_age"), 0, 1000)):
 			return false
+		if version >= 14 and not _number(role.get("start_age"), 0, role.age):
+			return false
 	return true
 
 func _valid_crew(data: Dictionary) -> bool:
@@ -691,6 +702,8 @@ func _valid_crew(data: Dictionary) -> bool:
 		return false
 	for entry in data.retirements:
 		if not entry is Dictionary or not entry.get("name") is String or not entry.get("title") is String:
+			return false
+		if entry.has("office") and not entry.office is bool:
 			return false
 		for key in ["age", "years", "searches"]:
 			if not _number(entry.get(key), 0, 1e15):
@@ -975,6 +988,10 @@ func _advance_role(i: int, ticks: int) -> void:
 	if role.age >= role.retire_age - 1e-9:
 		role.employed = false
 		role.age = role.retire_age
+		var found = []
+		found.resize(Data.FINDS.size())
+		found.fill(0)
+		_queue_retirement({"office": true, "name": Data.ROLES[i].name, "title": Data.ROLES[i].name, "age": role.age, "years": maxf(0.0, (role.age - role.start_age) * Crew.AGE_YEAR_SECONDS / Crew.YEAR_SECONDS), "searches": 0, "found": found, "value": 0.0})
 		if Data.ROLES[i].id == "trainer":
 			for person in state.people:
 				person.training = false
@@ -1047,14 +1064,17 @@ func _retire_due() -> int:
 		var person: Dictionary = state.people[i]
 		if person.age < person.retire_age:
 			continue
-		state.retirements.append(Crew.certificate(person))
-		if state.retirements.size() > MAX_RETIREMENTS:
-			state.retirements.pop_front()
+		_queue_retirement(Crew.certificate(person))
 		state.people.remove_at(i)
 		retired += 1
 		if not offline_report.is_empty():
 			offline_report.retired += 1
 	return retired
+
+func _queue_retirement(certificate: Dictionary) -> void:
+	state.retirements.append(certificate)
+	if state.retirements.size() > MAX_RETIREMENTS:
+		state.retirements.pop_front()
 
 # With the scheduler, the best people take the best open sites, up to each site's maximum crew.
 # A site that cannot reach its minimum crew is skipped, so remaining people move to lower sites.
@@ -1136,7 +1156,7 @@ func _tick(offline: bool = false) -> void:
 	if trainer_working:
 		var trainer = state.roles[role_index("trainer")]
 		for person in training_people:
-			person.experience += (1.0 + 0.2 * trainer.speed) / Crew.YEAR_SECONDS
+			person.experience += (TRAINING_MULTIPLIER - 1.0 + TRAINING_UPGRADE * trainer.speed) / Crew.YEAR_SECONDS
 	_retire_due()
 
 func worker_find_chance(person: Dictionary) -> float:
@@ -1344,7 +1364,7 @@ func buy_store(i: int) -> bool:
 	state.store[i] = true
 	var role = role_index(Data.STORE[i].id)
 	if role >= 0:
-		state.roles[role].employed = true
+		_employ_role(role)
 	if Data.STORE[i].id == "hr":
 		refresh_candidates()
 	return true
@@ -1509,14 +1529,19 @@ func rehire_role(i: int) -> bool:
 	if state.points < cost:
 		return false
 	state.points -= cost
+	_employ_role(i)
+	return true
+
+func _employ_role(i: int) -> void:
 	var role: Dictionary = state.roles[i]
 	role.employed = true
-	role.age = 35.0
+	role.age = Crew.random_start_age(rng)
+	role.start_age = role.age
+	role.retire_age = Crew.random_retire_age(rng)
 	role.timer = 0.0
 	role.clock = 0.0
 	role.eating = false
 	role.left = 0.0
-	return true
 
 func negotiation_cost() -> float:
 	return 600.0 * pow(3.0, state.negotiation)
@@ -1621,7 +1646,7 @@ func prestige() -> bool:
 	for key in carried:
 		state[key] = carried[key]
 	for i in Data.ROLES.size():
-		for key in ["employed", "age", "retire_age"]:
+		for key in ["employed", "age", "retire_age", "start_age"]:
 			state.roles[i][key] = old_roles[i][key]
 	if has_store("hr"):
 		refresh_candidates()

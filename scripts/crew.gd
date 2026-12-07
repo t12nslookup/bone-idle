@@ -45,9 +45,15 @@ static func random_candidate(rng: RandomNumberGenerator, id: int) -> Dictionary:
 			tier = i
 			break
 	var quality = rng.randf_range(0.85, 1.2)
-	var person = make_person(id, random_name(rng), tier, quality, random_growth(rng), float(rng.randi_range(20, 48)), float(rng.randi_range(60, 70)))
+	var person = make_person(id, random_name(rng), tier, quality, random_growth(rng), random_start_age(rng), random_retire_age(rng))
 	person["hire"] = maxf(40.0, round(Data.STAFF[tier].hire * quality * 1.2))
 	return person
+
+static func random_start_age(rng: RandomNumberGenerator) -> float:
+	return float(rng.randi_range(20, 48))
+
+static func random_retire_age(rng: RandomNumberGenerator) -> float:
+	return float(rng.randi_range(60, 70))
 
 static func random_name(rng: RandomNumberGenerator) -> String:
 	return Data.NAMES[rng.randi_range(0, Data.NAMES.size() - 1)]

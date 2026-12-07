@@ -34,6 +34,7 @@ func _initialize() -> void:
 	test_planets_and_scaling()
 	test_worker_scaling()
 	test_promotions()
+	test_training_career_balance()
 	if failures == 0:
 		print("All Bone Idle tests passed.")
 	quit(1 if failures else 0)
@@ -212,6 +213,41 @@ func test_promotions() -> void:
 	training.assign_training(int(trainee.id))
 	training.advance(2)
 	check(Crew.current_title(trainee) == "Sifter", "training experience can earn a promotion")
+
+func test_training_career_balance() -> void:
+	var rookie = Crew.make_person(1, "Rookie", 0, 1.0, 0.7, 25.0, 65.0)
+	var thresholds = []
+	for _rank in range(1, Data.STAFF.size()):
+		var next = Crew.next_promotion_experience(rookie)
+		thresholds.append(next)
+		rookie.experience = next + 0.00001
+	check(thresholds[0] < thresholds[3] - thresholds[2], "rookie to sifter requires less experience than the final promotion")
+
+	var untrained = Game.new()
+	untrained.state.cash = 1000000.0
+	untrained.state.people.clear()
+	var exceptional = Crew.make_person(0, "Exceptional", 0, 1.0, 1.2, 25.0, 65.0)
+	untrained._add_person(exceptional)
+	untrained.advance_offline(40.0 * Crew.AGE_YEAR_SECONDS)
+	check(Crew.promotion_tier(exceptional) >= 3, "a lower-end exceptional rookie reaches at least palaeontologist without a trainer")
+
+	var trained = Game.new()
+	trained.state.cash = 1000000.0
+	trained.state.points = 100
+	trained.buy_store(8)
+	var trainer: Dictionary = trained.state.roles[trained.role_index("trainer")]
+	trainer.age = 20.0
+	trainer.start_age = 20.0
+	trainer.retire_age = 1000.0
+	trained.state.people.clear()
+	var promising = Crew.make_person(0, "Promising", 0, 1.0, 0.7, 25.0, 65.0)
+	trained._add_person(promising)
+	trained.assign_training(int(promising.id))
+	promising.clock = 120.0
+	trained.advance_offline(32.0 * Crew.AGE_YEAR_SECONDS)
+	check(Crew.promotion_tier(promising) == 3, "lower-end promising rookie has not reached the top early in a career with training")
+	trained.advance_offline(8.0 * Crew.AGE_YEAR_SECONDS)
+	check(Crew.promotion_tier(promising) == 4 and trained.state.people.is_empty(), "lower-end promising rookie reaches the top before retirement despite offset lunch breaks")
 
 func test_offline_simulation() -> void:
 	var game = Game.new()
@@ -563,12 +599,12 @@ func test_training_and_retirement() -> void:
 	plain.advance(100)
 	trained.advance(100)
 	check(is_equal_approx(plain.state.people[0].experience, 100.0 / Crew.YEAR_SECONDS), "crew gain experience on the job")
-	check(is_equal_approx(trained.state.people[0].experience, 200.0 / Crew.YEAR_SECONDS), "working trainer doubles training experience")
+	check(is_equal_approx(trained.state.people[0].experience, 320.0 / Crew.YEAR_SECONDS), "working trainer provides 3.2 times training experience")
 	var trainer = trained.role_index("trainer")
 	check(trained.buy_role_upgrade(trainer, "speed"), "trainer can be upgraded with reputation")
 	var before: float = trained.state.people[0].experience
 	trained.advance(10)
-	check(is_equal_approx(trained.state.people[0].experience - before, 22.0 / Crew.YEAR_SECONDS), "trainer upgrade increases training to 2.2 times")
+	check(is_equal_approx(trained.state.people[0].experience - before, 34.0 / Crew.YEAR_SECONDS), "trainer upgrade increases training to 3.4 times")
 	trained.state.roles[trainer].eating = true
 	trained.state.roles[trainer].left = 10
 	before = trained.state.people[0].experience
@@ -576,14 +612,34 @@ func test_training_and_retirement() -> void:
 	check(is_equal_approx(trained.state.people[0].experience - before, 1.0 / Crew.YEAR_SECONDS), "trainer at lunch gives no bonus")
 	check(is_equal_approx(trained.state.people[0].age - 22.0, 111.0 / Crew.AGE_YEAR_SECONDS), "crew ages twice as fast as experience")
 	trained.state.roles[trainer].eating = false
-	trained.state.roles[trainer].age = 65.0 - 1.0 / Crew.AGE_YEAR_SECONDS
+	trained.state.roles[trainer].age = trained.state.roles[trainer].retire_age - 1.0 / Crew.AGE_YEAR_SECONDS
 	trained.advance(1)
 	check(not trained.state.roles[trainer].employed and not trained.role_active(trainer), "office role retires")
+	check(not trained.state.people[0].training and not trained.assign_training(int(trained.state.people[0].id)), "retiring trainer unassigns trainees and prevents new training assignments")
+	check(trained.state.retirements.size() == 1 and trained.state.retirements[0].office and trained.state.retirements[0].title == "Trainer", "retiring trainer receives an office certificate")
+	check(trained._valid_save(JSON.parse_string(JSON.stringify(trained.state))), "office certificate and role service validate after serialization")
 	check(not trained.buy_role_upgrade(trainer, "speed"), "retired role cannot be upgraded")
 	var speed = trained.state.roles[trainer].speed
 	var points = trained.state.points
 	var cost = trained.rehire_cost(trainer)
 	check(trained.rehire_role(trainer) and trained.state.points == points - cost and trained.state.roles[trainer].speed == speed, "replacement costs reputation and keeps upgrades")
+	check(trained.state.roles[trainer].age == trained.state.roles[trainer].start_age and trained.state.roles[trainer].age >= 20 and trained.state.roles[trainer].age <= 48 and trained.state.roles[trainer].retire_age >= 60 and trained.state.roles[trainer].retire_age <= 70, "replacement uses the candidate age ranges and starts a new service record")
+	var starting_age = trained.state.roles[trainer].start_age
+	trained.state.earned = 1000
+	check(trained.prestige() and trained.state.roles[trainer].start_age == starting_age, "office service record survives selling the company")
+
+	var hires = Game.new()
+	hires.rng.seed = 12345
+	hires.state.points = 1000
+	var ages = {}
+	var retirement_ages = {}
+	for store in [0, 1, 2, 4, 7, 8]:
+		check(hires.buy_store(store), "office role can be hired")
+	for role in hires.state.roles:
+		check(role.age == role.start_age and role.age >= 20 and role.age <= 48 and role.retire_age >= 60 and role.retire_age <= 70, "first office hires use candidate age ranges")
+		ages[role.age] = true
+		retirement_ages[role.retire_age] = true
+	check(ages.size() > 1 and retirement_ages.size() > 1, "office hires have varied starting and retirement ages")
 
 	var scheduler = Game.new()
 	scheduler.state.people[0].site = 3
@@ -967,7 +1023,7 @@ func test_office_roles() -> void:
 	var report = game.advance_offline(10000000)
 	check(game.state.inventory[0] > 0.0 or game.state.sites[0].searched == Data.SITES[0].searches, "seller does not sell offline")
 	check(game.state.inventory[0] >= 25.0 and game.state.earned == 0.0, "offline finds stay unsold")
-	check(game.state.people.size() == 0 and report.retired == 1 and game.state.retirements.size() == 1, "scheduled worker works offline until retirement")
+	check(game.state.people.size() == 0 and report.retired == 1 and game.state.retirements.size() == 1 + report.office_retired.size(), "scheduled worker and office staff receive offline retirement certificates")
 	check(report.payroll > 0.2 * 1000 and game.state.cash < 100000.0, "offline wages are paid")
 
 	var offline = Game.new()

@@ -55,6 +55,7 @@ func _run() -> void:
 	test_promotion_display(ui)
 	test_number_display(ui)
 	test_automation_controls(ui)
+	test_training_controls_and_office_certificate(ui)
 	ui.game.state.discovered[0] = true
 	ui.game.state.pending_discoveries.append(0)
 	ui._save()
@@ -94,6 +95,7 @@ func _run() -> void:
 	test_v10_save(saved)
 	test_v11_save(saved)
 	test_v12_save(saved)
+	test_v13_save(saved)
 	ui.queue_free()
 	test_blocked_save_recovery()
 	if failures == 0:
@@ -385,6 +387,64 @@ func test_v12_save(game) -> void:
 	check(game.state.sites[8].investigation == 20.0 and game.state.sites[8].investigation_species == "", "old investigations retain their timer without inventing a species")
 	game.state.sites[8].investigation_species = "Triceratops"
 	check(game.save_game() and game.load_game() and game.state.sites[8].investigation_species == "Triceratops", "named dinosaur investigations survive reload")
+
+func test_v13_save(game) -> void:
+	var old = game.get_script().new().state
+	old.version = 13
+	old.store[8] = true
+	old.roles[5].employed = true
+	old.roles[5].age = 45.0
+	for role in old.roles:
+		role.erase("start_age")
+	var file = FileAccess.open(game.SAVE_PATH, FileAccess.WRITE)
+	file.store_string(JSON.stringify(old))
+	file.close()
+	check(game.load_game() and game._valid_save(game.state), "version 13 office staff migrate and validate")
+	check(game.state.roles[5].age == 45.0 and game.state.roles[5].start_age == 35.0, "migration preserves office age and previous fixed starting age")
+	game.state.cash = 100000.0
+	game.state.roles[5].age = game.state.roles[5].retire_age - 1.0 / preload("res://scripts/crew.gd").AGE_YEAR_SECONDS
+	game.advance(1)
+	check(game.state.retirements[0].office and is_equal_approx(game.state.retirements[0].years, 15.0), "migrated employee's certificate includes service since the old starting age")
+	check(game.save_game() and game.load_game() and game.state.retirements[0].office, "office certificate survives save and reload")
+
+func test_training_controls_and_office_certificate(ui) -> void:
+	var original: Dictionary = ui.game.state.duplicate(true)
+	ui.game.state.scheduler_on = false
+	ui.game.state.store[8] = false
+	ui.game.state.roles[5].employed = false
+	ui._switch_tab("Crew")
+	var card = ui.content.get_child(1).get_child(0)
+	var training_button = false
+	for child in card.get_children():
+		if child is Button and child.text == "Assign to training":
+			training_button = true
+	check(not training_button, "training assignment is not offered without an employed trainer")
+	ui._assign_training(int(ui.game.state.people[0].id))
+	check(not ui.game.state.people[0].training and ui.message.contains("requires an employed Trainer"), "stale training action reports missing trainer")
+	ui.game.state.store[8] = true
+	ui.game.state.roles[5].employed = true
+	ui._switch_tab("Crew")
+	card = ui.content.get_child(1).get_child(0)
+	for child in card.get_children():
+		if child is Button and child.text == "Assign to training":
+			training_button = true
+	check(training_button, "training assignment is offered with an employed trainer")
+
+	ui.game.state.retirements.clear()
+	ui.game.state.cash = 100000
+	var role: Dictionary = ui.game.state.roles[5]
+	role.start_age = 35.0
+	role.retire_age = 65.0
+	role.age = 65.0 - 1.0 / preload("res://scripts/crew.gd").AGE_YEAR_SECONDS
+	ui.game.advance(1)
+	ui._show_next_notice()
+	var frame: PanelContainer = ui.notice_content.get_child(1).get_child(0)
+	var label: Label = frame.get_child(0)
+	check(ui.notice_open and "our Trainer" in label.text and not "Searches:" in label.text, "office certificate presents the role and service without search statistics")
+	check(frame.get_theme_stylebox("panel").bg_color == Color("#dce8df"), "office certificate uses its distinct background")
+	ui._confirm_notice("retirement")
+	ui.game.state = original
+	ui._save()
 
 func test_number_display(ui) -> void:
 	var original: Dictionary = ui.game.state.duplicate(true)

@@ -480,7 +480,7 @@ func _office_view() -> void:
 			continue
 		var details = "Wage %s/sec  |  %s\nAge %.0f, retires at %.0f\nWorks every %.1fs  |  lunch %.1fs" % [money(game.role_wage(i)), _role_status(i), role.age, role.retire_age, game.role_interval(i), game.lunch_length(i)]
 		if info.id == "trainer":
-			details += "\nTraining experience: x%.1f while working." % (2.0 + 0.2 * role.speed)
+			details += "\nTraining experience: x%.1f while working." % (Game.TRAINING_MULTIPLIER + Game.TRAINING_UPGRADE * role.speed)
 		var box = _card(info.name, details)
 		for kind in ["speed", "lunch"]:
 			var label = "Work faster" if kind == "speed" else "Shorter lunch"
@@ -666,6 +666,7 @@ func _assign(person_id: int, site_id: int) -> void:
 
 func _assign_training(person_id: int) -> void:
 	if game.assign_training(person_id): _changed("Assigned to training.")
+	else: _changed("Training requires an employed Trainer.")
 
 func _select_person(person_id: int) -> void:
 	selected_person = person_id
@@ -850,7 +851,7 @@ func _show_next_notice() -> void:
 		# A framed certificate.
 		var frame = PanelContainer.new()
 		var style = StyleBoxFlat.new()
-		style.bg_color = Color("#f2e4bb")
+		style.bg_color = Color("#dce8df") if game.state.retirements[0].get("office", false) else Color("#f2e4bb")
 		style.border_color = Color("#b3915b")
 		style.set_border_width_all(4)
 		style.set_content_margin_all(10)
@@ -867,6 +868,8 @@ func _show_next_notice() -> void:
 	notice_panel.visible = true
 
 func _certificate_text(entry: Dictionary) -> String:
+	if entry.get("office", false):
+		return "CERTIFICATE OF SERVICE\n\nAwarded to our %s\nretiring at age %.0f after %.1f years of paid service.\n\nThank you, and enjoy your retirement!" % [entry.title, entry.age, entry.years]
 	var text = "CERTIFICATE OF SERVICE\n\nAwarded to %s, %s\nretiring at age %.0f after %.1f years of paid service.\n\nSearches: %s\nFinds: %s\nValue of finds: %s" % [entry.name, entry.title, entry.age, entry.years, format_number(entry.searches), format_number(_total_found(entry.found)), money(entry.value)]
 	var items: Array[String] = []
 	for i in Data.FINDS.size():
