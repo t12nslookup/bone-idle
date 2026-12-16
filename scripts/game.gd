@@ -4,10 +4,11 @@ const Data = preload("res://scripts/game_data.gd")
 const Crew = preload("res://scripts/crew.gd")
 const SAVE_PATH = "user://bone_idle_save.json"
 const RESTORE_PATH = "user://bone_idle_restore.tmp"
-const SAVE_VERSION = 14
+const SAVE_VERSION = 15
 const V11_SITE_COUNT = 7
 const V11_FIND_COUNT = 19
 const V11_STOCK_COUNT = 3
+const V14_STOCK_COUNT = 5
 const V11_STORE_COUNT = 13
 const LEGACY_STORE_COUNT = 2
 const ROLE_WORK_SECONDS = 240.0
@@ -201,6 +202,8 @@ func load_game(path: String = SAVE_PATH) -> bool:
 		_migrate_v12()
 	if state.version == 13:
 		_migrate_v13()
+	if state.version == 14:
+		_migrate_v14()
 	last_error = ""
 	return true
 
@@ -476,19 +479,27 @@ func _migrate_v13() -> void:
 		role.start_age = minf(35.0, role.age)
 	state.version = 14
 
+func _migrate_v14() -> void:
+	for key in ["shares", "share_costs", "unknown_shares", "analyst_prices", "analyst_previous_prices"]:
+		while state[key].size() < Data.STOCKS.size():
+			state[key].append(0)
+	state.version = 15
+
 func _valid_save(data: Variant) -> bool:
 	if not data is Dictionary or not _whole(data.get("version"), 1, SAVE_VERSION):
 		return false
 	var site_count = LEGACY_SITE_COUNT if data.version == 1 else (V11_SITE_COUNT if data.version <= 11 else Data.SITES.size())
 	var find_count = LEGACY_FIND_COUNT if data.version == 1 else (V11_FIND_COUNT if data.version <= 11 else Data.FINDS.size())
-	var stock_count = 2 if data.version < 8 else (V11_STOCK_COUNT if data.version <= 11 else Data.STOCKS.size())
+	var stock_count = 2 if data.version < 8 else (V11_STOCK_COUNT if data.version <= 11 else (V14_STOCK_COUNT if data.version <= 14 else Data.STOCKS.size()))
 	if data.version > 1 and data.version <= 11:
 		if data.get("sites") is Array and data.sites.size() == Data.SITES.size():
 			site_count = Data.SITES.size()
 		if data.get("inventory") is Array and data.inventory.size() == Data.FINDS.size():
 			find_count = Data.FINDS.size()
-		if data.version >= 8 and data.get("shares") is Array and data.shares.size() == Data.STOCKS.size():
-			stock_count = Data.STOCKS.size()
+		if data.version >= 8 and data.get("shares") is Array and data.shares.size() in [V14_STOCK_COUNT, Data.STOCKS.size()]:
+			stock_count = data.shares.size()
+	if data.version >= 12 and data.version <= 14 and data.get("shares") is Array and data.shares.size() == Data.STOCKS.size():
+		stock_count = Data.STOCKS.size()
 	for key in ["cash", "earned", "points", "companies", "tick_fraction", "saved_at"]:
 		if not data.get(key) is float and not data.get(key) is int:
 			return false
@@ -819,7 +830,7 @@ func _can_fast_forward() -> bool:
 func _ticks_until_retirement() -> int:
 	var ticks = 1 << 30
 	for person in state.people:
-		ticks = mini(ticks, maxi(1, int(ceil(Crew.years_left(person) * Crew.AGE_YEAR_SECONDS))))
+		ticks = mini(ticks, maxi(1, int(ceil((retirement_age(person) - person.age) * Crew.AGE_YEAR_SECONDS))))
 		# A pending bonus review must be evaluated at its exact time.
 		if person.review_value > 0.0:
 			ticks = mini(ticks, maxi(1, int(ceil(REVIEW_SECONDS - person.review_clock))))
@@ -832,7 +843,7 @@ func _ticks_until_retirement() -> int:
 	for i in Data.ROLES.size():
 		if role_active(i, true):
 			var role: Dictionary = state.roles[i]
-			ticks = mini(ticks, maxi(1, int(ceil((role.retire_age - role.age) * Crew.AGE_YEAR_SECONDS))))
+			ticks = mini(ticks, maxi(1, int(ceil((retirement_age(role) - role.age) * Crew.AGE_YEAR_SECONDS))))
 	return ticks
 
 func _pay_person(person: Dictionary, salary: float, ticks: int) -> void:
@@ -943,7 +954,7 @@ func _advance_roles(ticks: int, offline: bool) -> void:
 func _advance_role(i: int, ticks: int) -> void:
 	var wage = role_wage(i)
 	var role: Dictionary = state.roles[i]
-	var until_retirement = maxi(1, int(ceil((role.retire_age - role.age) * Crew.AGE_YEAR_SECONDS - 1e-6)))
+	var until_retirement = maxi(1, int(ceil((retirement_age(role) - role.age) * Crew.AGE_YEAR_SECONDS - 1e-6)))
 	var paid = mini(until_retirement, mini(ticks, int(floor(state.cash / wage + 1e-9))))
 	if paid <= 0:
 		return
@@ -985,19 +996,23 @@ func _advance_role(i: int, ticks: int) -> void:
 			role.eating = true
 			role.left = lunch_length(i)
 	role.age += paid_total / Crew.AGE_YEAR_SECONDS
-	if role.age >= role.retire_age - 1e-9:
-		role.employed = false
-		role.age = role.retire_age
-		var found = []
-		found.resize(Data.FINDS.size())
-		found.fill(0)
-		_queue_retirement({"office": true, "name": Data.ROLES[i].name, "title": Data.ROLES[i].name, "age": role.age, "years": maxf(0.0, (role.age - role.start_age) * Crew.AGE_YEAR_SECONDS / Crew.YEAR_SECONDS), "searches": 0, "found": found, "value": 0.0})
-		if Data.ROLES[i].id == "trainer":
-			for person in state.people:
-				person.training = false
-		_role_changed = true
-		if not offline_report.is_empty():
-			offline_report.office_retired.append(Data.ROLES[i].name)
+	if role.age >= retirement_age(role) - 1e-9:
+		role.age = retirement_age(role)
+		_retire_role(i)
+
+func _retire_role(i: int) -> void:
+	var role: Dictionary = state.roles[i]
+	role.employed = false
+	var found = []
+	found.resize(Data.FINDS.size())
+	found.fill(0)
+	_queue_retirement({"office": true, "name": Data.ROLES[i].name, "title": Data.ROLES[i].name, "age": role.age, "years": maxf(0.0, (role.age - role.start_age) * Crew.AGE_YEAR_SECONDS / Crew.YEAR_SECONDS), "searches": 0, "found": found, "value": 0.0})
+	if Data.ROLES[i].id == "trainer":
+		for person in state.people:
+			person.training = false
+	_role_changed = true
+	if not offline_report.is_empty():
+		offline_report.office_retired.append(Data.ROLES[i].name)
 
 func _role_act(i: int) -> void:
 	_role_acted = true
@@ -1058,11 +1073,16 @@ func _step_property_automation(seconds: int) -> void:
 			_role_changed = true
 		state.property_plan = {}
 
+func retirement_age(person: Dictionary) -> float:
+	var base: float = person.retire_age
+	var shares: float = state.shares[5]
+	return base + maxf(0.0, 80.0 - base) * (shares / (shares + Data.STOCKS[5].bonus))
+
 func _retire_due() -> int:
 	var retired = 0
 	for i in range(state.people.size() - 1, -1, -1):
 		var person: Dictionary = state.people[i]
-		if person.age < person.retire_age:
+		if person.age < retirement_age(person):
 			continue
 		_queue_retirement(Crew.certificate(person))
 		state.people.remove_at(i)
@@ -1455,7 +1475,7 @@ func _hr_plan_valid(plan: Dictionary) -> bool:
 	if plan.kind == "hire":
 		return _hr_hiring_enabled()
 	var person = find_person(int(plan.person))
-	return has_store("auto_replace") and state.auto_replace_on and target > 0 and not _hr_hiring_enabled() and not person.is_empty() and not person.training and person.age < person.retire_age and candidate.hire <= state.cash * 0.5 and Crew.score(candidate) >= 1.5 * Crew.score(person)
+	return has_store("auto_replace") and state.auto_replace_on and target > 0 and not _hr_hiring_enabled() and not person.is_empty() and not person.training and person.age < retirement_age(person) and candidate.hire <= state.cash * 0.5 and Crew.score(candidate) >= 1.5 * Crew.score(person)
 
 func _step_hr_automation(seconds: int) -> void:
 	if not _hr_plan_valid(state.hr_plan):
@@ -1464,7 +1484,7 @@ func _step_hr_automation(seconds: int) -> void:
 		var weakest: Dictionary = {}
 		if target > 0 and not _hr_hiring_enabled():
 			for person in state.people:
-				if not person.training and person.age < person.retire_age and (weakest.is_empty() or Crew.score(person) < Crew.score(weakest)):
+				if not person.training and person.age < retirement_age(person) and (weakest.is_empty() or Crew.score(person) < Crew.score(weakest)):
 					weakest = person
 		var best: Dictionary = {}
 		var kind = "replace" if not weakest.is_empty() else "hire"
@@ -1600,14 +1620,14 @@ func assign_training(person_id: int) -> bool:
 	person.progress = 0.0
 	return true
 
-func upgrade_cost(i: int) -> int:
-	return int(ceil(Data.UPGRADES[i].base * pow(1.8, state.upgrades[i])))
+func upgrade_cost(i: int) -> float:
+	return ceil(Data.UPGRADES[i].base * pow(1.8, state.upgrades[i]))
 
 func buy_upgrade(i: int) -> bool:
 	if i < 0 or i >= Data.UPGRADES.size():
 		return false
 	var cost = upgrade_cost(i)
-	if state.cash < cost:
+	if not is_finite(cost) or state.cash < cost:
 		return false
 	state.cash -= cost
 	state.upgrades[i] += 1
@@ -1619,10 +1639,10 @@ func buy_all_upgrades() -> int:
 	var purchased = 0
 	while true:
 		var cheapest = -1
-		var lowest_cost = 0
+		var lowest_cost = INF
 		for i in Data.UPGRADES.size():
 			var cost = upgrade_cost(i)
-			if cost <= state.cash and (cheapest < 0 or cost < lowest_cost):
+			if is_finite(cost) and cost <= state.cash and cost < lowest_cost:
 				cheapest = i
 				lowest_cost = cost
 		if cheapest < 0:
@@ -1701,4 +1721,10 @@ func trade_stock(i: int, buying: bool, timestamp: float, quantity: int = 1) -> b
 		state.unknown_shares[i] -= unknown_sold
 		state.shares[i] -= quantity
 		state.points += price * quantity
+		if Data.STOCKS[i].effect == "retirement":
+			_retire_due()
+			for role_id in Data.ROLES.size():
+				var role: Dictionary = state.roles[role_id]
+				if role.employed and role.age >= retirement_age(role):
+					_retire_role(role_id)
 	return true

@@ -87,6 +87,7 @@ const STOCKS = [
 	{"name": "Swift Shovels", "base": 5, "bonus": 0.05, "effect": "speed"},
 	{"name": "Smiley Exchange", "base": 8, "bonus": 0.0, "effect": "trading"},
 	{"name": "Lunchbox Collective", "base": 10, "bonus": 0.01, "effect": "lunch"},
+	{"name": "Rejuvenation Remedies", "base": 12, "bonus": 50.0, "effect": "retirement"},
 ]
 
 const MYTHICAL = [

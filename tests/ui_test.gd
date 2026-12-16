@@ -54,6 +54,7 @@ func _run() -> void:
 	test_dinosaur_display(ui)
 	test_promotion_display(ui)
 	test_number_display(ui)
+	test_late_upgrade_and_retirement_display(ui)
 	test_automation_controls(ui)
 	test_training_controls_and_office_certificate(ui)
 	ui.game.state.discovered[0] = true
@@ -96,6 +97,7 @@ func _run() -> void:
 	test_v11_save(saved)
 	test_v12_save(saved)
 	test_v13_save(saved)
+	test_v14_save(saved)
 	ui.queue_free()
 	test_blocked_save_recovery()
 	if failures == 0:
@@ -373,6 +375,13 @@ func test_v11_save(game) -> void:
 	check(game.state.vehicles[0] and not game.state.vehicles[1] and game.state.people[0].site == 3, "existing off-world sites receive free destination shuttles")
 	check(game.state.tutorial_seen and game.state.site_purchases[0] == 0, "existing games skip the tutorial and begin with unknown purchase history")
 	check(game.save_game() and game.load_game() and game.state.vehicles[0], "migrated shuttle persists on reload")
+	for key in ["shares", "share_costs", "unknown_shares", "analyst_prices", "analyst_previous_prices"]:
+		while old[key].size() < 5:
+			old[key].append(0)
+	file = FileAccess.open(game.SAVE_PATH, FileAccess.WRITE)
+	file.store_string(JSON.stringify(old))
+	file.close()
+	check(game.load_game() and game._valid_save(game.state) and game.state.shares.size() == 6, "version 11 saves with five stocks also migrate")
 
 func test_v12_save(game) -> void:
 	var old = game.get_script().new().state
@@ -406,6 +415,21 @@ func test_v13_save(game) -> void:
 	game.advance(1)
 	check(game.state.retirements[0].office and is_equal_approx(game.state.retirements[0].years, 15.0), "migrated employee's certificate includes service since the old starting age")
 	check(game.save_game() and game.load_game() and game.state.retirements[0].office, "office certificate survives save and reload")
+
+func test_v14_save(game) -> void:
+	var old = game.get_script().new().state
+	old.version = 14
+	old.shares[0] = 3
+	old.unknown_shares[0] = 3
+	for key in ["shares", "share_costs", "unknown_shares", "analyst_prices", "analyst_previous_prices"]:
+		old[key].resize(5)
+	var file = FileAccess.open(game.SAVE_PATH, FileAccess.WRITE)
+	file.store_string(JSON.stringify(old))
+	file.close()
+	check(game.load_game() and game._valid_save(game.state), "version 14 stock arrays migrate")
+	check(game.state.shares[0] == 3 and game.state.unknown_shares[0] == 3 and game.state.shares[5] == 0, "migration preserves existing shares and initializes rejuvenation shares")
+	game.state.points = 1000
+	check(game.trade_stock(5, true, 0, 50) and game.save_game() and game.load_game() and game.state.shares[5] == 50, "rejuvenation shares persist after reload")
 
 func test_training_controls_and_office_certificate(ui) -> void:
 	var original: Dictionary = ui.game.state.duplicate(true)
@@ -503,6 +527,30 @@ func test_analyst_display(ui) -> void:
 	ui._switch_tab("Company")
 	text = ui.content.get_child(2).get_child(0).get_child(1).text
 	check("Purchase price unknown" in text and "total profit or loss is unknown" in text, "analyst does not invent older purchase prices")
+	ui.game.state = original
+
+func test_late_upgrade_and_retirement_display(ui) -> void:
+	var original: Dictionary = ui.game.state.duplicate(true)
+	ui.game.state.cash = 8.99e27
+	ui.game.state.upgrades[0] = 125975354
+	ui.game.state.store[3] = true
+	ui._switch_tab("Upgrades")
+	var button: Button = ui.content.get_child(1).get_child(0).get_child(2)
+	check(button.disabled and button.text == "Cost exceeds supported range", "unrepresentable upgrade costs are explained and disabled")
+	ui.game.state.shares[5] = 50
+	ui.game.state.people[0].retire_age = 65.0
+	ui._switch_tab("Crew")
+	var text: String = ui.content.get_child(1).get_child(0).get_child(1).text
+	check("retires at 72.5" in text, "crew displays extended retirement age")
+	ui.game.state.store[0] = true
+	ui.game.state.roles[1].employed = true
+	ui.game.state.roles[1].retire_age = 65.0
+	ui._switch_tab("Office")
+	text = ui.content.get_child(2).get_child(0).get_child(1).text
+	check("retires at 72.5" in text, "office displays extended retirement age")
+	ui._switch_tab("Company")
+	text = ui.content.get_child(7).get_child(0).get_child(1).text
+	check("Selling shares lowers retirement ages" in text, "rejuvenation share explains the effect of selling")
 	ui.game.state = original
 
 func test_scaled_trading(ui) -> void:

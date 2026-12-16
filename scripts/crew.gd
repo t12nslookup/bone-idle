@@ -153,8 +153,5 @@ static func potential_label(p: Dictionary) -> String:
 		return "Promising"
 	return "Exceptional"
 
-static func years_left(p: Dictionary) -> float:
-	return maxf(0.0, p.retire_age - p.age)
-
 static func certificate(p: Dictionary) -> Dictionary:
 	return {"name": p.name, "title": current_title(p), "age": p.age, "years": p.experience, "searches": p.searches, "found": p.found.duplicate(), "value": p.found_value}

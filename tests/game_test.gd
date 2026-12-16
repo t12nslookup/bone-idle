@@ -20,6 +20,7 @@ func _initialize() -> void:
 	test_location_finds()
 	test_prestige_and_market()
 	test_bulk_upgrades()
+	test_rejuvenation_shares()
 	test_people_and_hr()
 	test_office_roles()
 	test_lunch_and_pay()
@@ -482,6 +483,67 @@ func test_bulk_upgrades() -> void:
 	game.state.earned = 1000
 	game.prestige()
 	check(game.has_store("buy_all"), "bulk upgrade licence survives a company sale")
+	var late = Game.new()
+	late.state.store[3] = true
+	late.state.cash = 8.99e27
+	late.state.upgrades = [125975354, 159, 320, 72, 0]
+	check(is_inf(late.upgrade_cost(0)) and late.upgrade_cost(1) > 9.22e18, "late upgrade costs do not overflow to the integer limit")
+	check(not late.buy_upgrade(0), "unrepresentable upgrade costs cannot be purchased")
+	check(late.buy_all_upgrades() > 0 and late.state.upgrades[0] == 125975354 and late.state.upgrades[1] == 159 and late.state.upgrades[3] > 72 and late.state.upgrades[4] > 0, "bulk buying advances affordable upgrades despite previously inflated levels")
+	for i in Data.UPGRADES.size():
+		check(not is_finite(late.upgrade_cost(i)) or late.upgrade_cost(i) > late.state.cash, "bulk buying stops only when no finite upgrade is affordable")
+	late.state.cash = 1e45
+	var old_cost = late.upgrade_cost(1)
+	check(late.buy_upgrade(1) and late.upgrade_cost(1) > old_cost, "upgrade prices continue growing beyond the 64-bit integer limit")
+
+func test_rejuvenation_shares() -> void:
+	var game = Game.new()
+	var person: Dictionary = game.state.people[0]
+	var role: Dictionary = game.state.roles[0]
+	role.retire_age = 65.0
+	check(game.retirement_age(person) == 65.0 and game.retirement_age(role) == 65.0, "no rejuvenation shares preserves retirement ages")
+	game.state.points = 10000
+	check(game.trade_stock(5, true, 0, 50), "buy rejuvenation shares")
+	var half = game.retirement_age(person)
+	check(is_equal_approx(half, 72.5) and is_equal_approx(game.retirement_age(role), half), "fifty shares close half the gap to eighty for crew and office")
+	check(game.trade_stock(5, true, 0, 50), "buy more rejuvenation shares")
+	var more = game.retirement_age(person)
+	check(more > half and more - half < half - 65.0 and more < 80.0, "additional shares give diminishing returns below eighty")
+	game.state.earned = 1000
+	check(game.prestige() and game.state.shares[5] == 100 and is_equal_approx(game.retirement_age(game.state.people[0]), more), "rejuvenation shares persist across companies")
+
+	for offline in [false, true]:
+		var sim = Game.new()
+		sim.state.shares[5] = 50
+		sim.state.store[0] = true
+		sim.state.roles[1].employed = true
+		sim.state.cash = 100000
+		sim.state.people[0].site = -1
+		sim.state.people[0].age = 65.0
+		sim.state.roles[1].retire_age = 65.0
+		sim.state.roles[1].age = 65.0
+		if offline:
+			sim.advance_offline(1)
+		else:
+			sim.advance(1)
+		check(sim.state.people.size() == 1 and sim.state.roles[1].employed, "shares delay crew and office retirement online and offline")
+		sim.state.people[0].age = sim.retirement_age(sim.state.people[0]) - 1.0 / Crew.AGE_YEAR_SECONDS
+		sim.state.roles[1].age = sim.retirement_age(sim.state.roles[1]) - 1.0 / Crew.AGE_YEAR_SECONDS
+		if offline:
+			sim.advance_offline(1)
+		else:
+			sim.advance(1)
+		check(sim.state.people.is_empty() and not sim.state.roles[1].employed and sim.state.retirements.size() == 2, "crew and office retire at the extended age online and offline")
+
+	var sold = Game.new()
+	sold.state.shares[5] = 50
+	sold.state.unknown_shares[5] = 50
+	sold.state.people[0].age = 70.0
+	sold.state.store[8] = true
+	sold.state.roles[5].employed = true
+	sold.state.roles[5].age = 70.0
+	check(sold.trade_stock(5, false, 0, 0) and sold.state.people.is_empty() and not sold.state.roles[5].employed, "selling shares immediately retires staff already past their new retirement age")
+	check(sold.state.retirements.size() == 2 and sold.state.retirements[1].age == 70.0, "selling shares records actual office retirement age")
 
 func test_save_validation() -> void:
 	var game = Game.new()

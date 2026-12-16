@@ -409,7 +409,7 @@ func _crew_view() -> void:
 func _person_card(person: Dictionary, counts: Array) -> void:
 	var id = int(person.id)
 	var site_id = int(person.site)
-	var desc = "%s  |  age %.0f, retires at %.0f\nPay %s/sec\nBase: find %.1f%%  |  rare %.1f%%  |  %.2fs/search\nWith bonuses: find %.1f%%  |  rare %.1f%%  |  %.2fs/search" % [Crew.current_title(person), person.age, person.retire_age, money(game.worker_salary(person)), Crew.find_base(person) * 100, Crew.rare_base(person) * 100, Crew.seconds_base(person), game.worker_find_chance(person) * 100, game.worker_rare_chance(person) * 100, game.worker_duration(person)]
+	var desc = "%s  |  age %.0f, retires at %.1f\nPay %s/sec\nBase: find %.1f%%  |  rare %.1f%%  |  %.2fs/search\nWith bonuses: find %.1f%%  |  rare %.1f%%  |  %.2fs/search" % [Crew.current_title(person), person.age, game.retirement_age(person), money(game.worker_salary(person)), Crew.find_base(person) * 100, Crew.rare_base(person) * 100, Crew.seconds_base(person), game.worker_find_chance(person) * 100, game.worker_rare_chance(person) * 100, game.worker_duration(person)]
 	desc += "\nAssigned: %s" % ("training" if person.training else (Data.SITES[site_id].name if site_id >= 0 else "none"))
 	desc += "\nSkill value bonus: +%.1f%%  |  Mythical find luck: +%.1f%%" % [(game.skill_value_multiplier(person) - 1.0) * 100, (game.mythical_chance(person) / Game.MYTHICAL_CHANCE - 1.0) * 100]
 	if person.boost_left > 0.0:
@@ -418,7 +418,7 @@ func _person_card(person: Dictionary, counts: Array) -> void:
 		desc += "  |  At lunch (back in %ds)" % int(ceil(person.lunch_left))
 	var selected = id == selected_person
 	if selected:
-		desc += "\n--- DETAILS ---\nRetires in %.1f years  |  experience %.1f years\nPotential: %s\nBonuses earned: %s  |  searches: %s  |  finds: %s  |  value found: %s" % [Crew.years_left(person), person.experience, Crew.potential_label(person) if game.state.aptitude else "unknown (aptitude testing in Office)", format_number(person.bonuses), format_number(person.searches), format_number(_total_found(person.found)), money(person.found_value)]
+		desc += "\n--- DETAILS ---\nRetires in %.1f years  |  experience %.1f years\nPotential: %s\nBonuses earned: %s  |  searches: %s  |  finds: %s  |  value found: %s" % [maxf(0.0, game.retirement_age(person) - person.age), person.experience, Crew.potential_label(person) if game.state.aptitude else "unknown (aptitude testing in Office)", format_number(person.bonuses), format_number(person.searches), format_number(_total_found(person.found)), money(person.found_value)]
 		var rank = Crew.promotion_tier(person)
 		if rank > int(person.tier):
 			desc += "\nPromoted from %s." % person.title
@@ -478,7 +478,7 @@ func _office_view() -> void:
 			var vacant = _card(info.name, "Retired. The role licence and upgrades are retained.")
 			_action(vacant, "Recruit replacement for %d reputation" % game.rehire_cost(i), _rehire_role.bind(i), game.state.points < game.rehire_cost(i))
 			continue
-		var details = "Wage %s/sec  |  %s\nAge %.0f, retires at %.0f\nWorks every %.1fs  |  lunch %.1fs" % [money(game.role_wage(i)), _role_status(i), role.age, role.retire_age, game.role_interval(i), game.lunch_length(i)]
+		var details = "Wage %s/sec  |  %s\nAge %.0f, retires at %.1f\nWorks every %.1fs  |  lunch %.1fs" % [money(game.role_wage(i)), _role_status(i), role.age, game.retirement_age(role), game.role_interval(i), game.lunch_length(i)]
 		if info.id == "trainer":
 			details += "\nTraining experience: x%.1f while working." % (Game.TRAINING_MULTIPLIER + Game.TRAINING_UPGRADE * role.speed)
 		var box = _card(info.name, details)
@@ -514,7 +514,7 @@ func _office_view() -> void:
 		options.add_child(_label("The office is at its maximum size.", 14, Color("#d8ded2")))
 	var full = game.state.people.size() >= game.staff_capacity()
 	for candidate in game.state.candidates:
-		var desc = "%s  |  age %.0f, retires at %.0f\nPay %s/sec\nStarts: find %.0f%%  |  rare %.0f%%  |  %.1fs/search\nPotential: %s" % [candidate.title, candidate.age, candidate.retire_age, money(candidate.salary), candidate.start_find * 100, candidate.start_rare * 100, candidate.start_seconds, Crew.potential_label(candidate) if game.state.aptitude else "unknown"]
+		var desc = "%s  |  age %.0f, retires at %.1f\nPay %s/sec\nStarts: find %.0f%%  |  rare %.0f%%  |  %.1fs/search\nPotential: %s" % [candidate.title, candidate.age, game.retirement_age(candidate), money(candidate.salary), candidate.start_find * 100, candidate.start_rare * 100, candidate.start_seconds, Crew.potential_label(candidate) if game.state.aptitude else "unknown"]
 		var box = _card(candidate.name, desc)
 		_action(box, "Hire for %s" % money(candidate.hire), _hire_candidate.bind(int(candidate.id)), full or game.state.cash < candidate.hire or not game.role_active(game.role_index("hr")))
 	if game.state.candidates.is_empty():
@@ -544,7 +544,7 @@ func _upgrades_view() -> void:
 	if game.has_store("buy_all"):
 		var can_buy = false
 		for i in Data.UPGRADES.size():
-			can_buy = can_buy or game.state.cash >= game.upgrade_cost(i)
+			can_buy = can_buy or (is_finite(game.upgrade_cost(i)) and game.state.cash >= game.upgrade_cost(i))
 		_action(all, "Buy all affordable upgrades", _buy_all_upgrades, not can_buy)
 	else:
 		var id = 3
@@ -553,7 +553,7 @@ func _upgrades_view() -> void:
 		var info: Dictionary = Data.UPGRADES[i]
 		var cost = game.upgrade_cost(i)
 		var box = _card(info.name, "%s\nLevel %d" % [info.description, int(game.state.upgrades[i])])
-		_action(box, "Upgrade for %s" % money(cost), _upgrade.bind(i), game.state.cash < cost)
+		_action(box, "Upgrade for %s" % money(cost) if is_finite(cost) else "Cost exceeds supported range", _upgrade.bind(i), not is_finite(cost) or game.state.cash < cost)
 
 func _company_view() -> void:
 	var reward = game.prestige_reward()
@@ -577,6 +577,8 @@ func _company_view() -> void:
 			effect = "Each share adds %d%% sale value." % int(info.bonus * 100)
 		elif info.effect == "lunch":
 			effect = "Each share helps shorten everyone's lunch breaks, to a minimum of 5 seconds."
+		elif info.effect == "retirement":
+			effect = "Raises crew and office retirement ages towards 80 with diminishing returns (50 shares close half the gap). Selling shares lowers retirement ages and may immediately retire staff."
 		var description = "Price: %s reputation  |  Owned: %s\n%s" % [format_number(price), format_number(game.state.shares[i]), effect]
 		if game.has_store("analyst"):
 			var last_price = int(game.state.analyst_prices[i])
