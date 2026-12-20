@@ -14,6 +14,8 @@ func check(condition: bool, description: String) -> void:
 func _initialize() -> void:
 	test_offline()
 	test_offline_simulation()
+	test_incremental_offline()
+	test_office_only_offline()
 	test_payroll_and_investigation()
 	test_site_and_assignment()
 	test_discoveries_and_inventory()
@@ -45,6 +47,55 @@ func test_offline() -> void:
 	check(is_equal_approx(game.offline_seconds(0), 0.0), "zero offline time")
 	check(game.offline_seconds(999999) == 999999, "offline elapsed time is not capped")
 	check(is_equal_approx(game.offline_seconds(-10), 0), "negative offline time")
+
+func test_incremental_offline() -> void:
+	var whole = Game.new()
+	var sliced = Game.new()
+	sliced.state = whole.state.duplicate(true)
+	whole.state.cash = 100000.0
+	sliced.state.cash = 100000.0
+	whole.rng.seed = 123456
+	sliced.rng.seed = 123456
+	var report = whole.advance_offline(3000.5)
+	sliced.begin_offline(3000.5)
+	while sliced.offline_remaining > 0.0:
+		sliced.step_offline(137.0)
+	var sliced_report = sliced.finish_offline()
+	var whole_person: Dictionary = whole.state.people[0].duplicate(true)
+	var sliced_person: Dictionary = sliced.state.people[0].duplicate(true)
+	for key in ["age", "experience"]:
+		check(is_equal_approx(whole_person[key], sliced_person[key]), "incremental offline preserves " + key)
+		whole_person.erase(key)
+		sliced_person.erase(key)
+	check(whole.state.sites == sliced.state.sites and whole.state.inventory == sliced.state.inventory and whole_person == sliced_person, "incremental offline simulation preserves discoveries and people")
+	check(is_equal_approx(report.payroll, sliced_report.payroll), "incremental offline preserves reported payroll")
+	report.erase("payroll")
+	sliced_report.erase("payroll")
+	check(is_equal_approx(whole.state.cash, sliced.state.cash) and report == sliced_report and whole.state.tick_fraction == sliced.state.tick_fraction, "incremental offline simulation preserves cash, report and fractional time")
+	var idle = Game.new()
+	idle.state.people[0].site = -1
+	idle.state.cash = 100000.0
+	idle.state.people[0].review_clock = 590.0
+	idle.advance_offline(25.0)
+	check(idle.state.people[0].review_clock == 15.0, "idle fast-forward preserves the remainder after a review")
+
+func test_office_only_offline() -> void:
+	var online = Game.new()
+	online.state.people.clear()
+	online.state.cash = 100000.0
+	for entry in [[0, 1], [1, 2], [7, 4]]:
+		online.state.store[entry[0]] = true
+		online.state.roles[entry[1]].employed = true
+	var offline = Game.new()
+	offline.state = online.state.duplicate(true)
+	online.rng.seed = 789
+	offline.rng.seed = 789
+	online.advance(10000)
+	offline.advance_offline(10000)
+	check(is_equal_approx(online.state.cash, offline.state.cash) and online.state.candidates == offline.state.candidates, "office-only fast-forward preserves payroll and HR actions")
+	for i in [1, 2, 4]:
+		check(is_equal_approx(online.state.roles[i].age, offline.state.roles[i].age) and is_equal_approx(online.state.roles[i].timer, offline.state.roles[i].timer) and online.state.roles[i].eating == offline.state.roles[i].eating, "office-only fast-forward preserves role timing")
+	check(online.state.rotation_round == offline.state.rotation_round, "office-only fast-forward preserves scheduler actions")
 
 func test_planets_and_scaling() -> void:
 	var game = Game.new()
@@ -86,11 +137,13 @@ func test_planets_and_scaling() -> void:
 	fast.hire_agency(2)
 	for person in fast.state.people:
 		person.site = 7
-	fast.state.shares[2] = 1000
+	fast.state.upgrades[3] = 1000
 	fast.advance(2)
 	check(fast.state.sites[7].searched > 6, "fast workers can perform multiple searches per second")
 	fast.state.shares[4] = 1000000
-	check(fast.searcher_lunch() == 5.0 and fast.lunch_length(0) == 5.0, "lunch shares preserve a five-second minimum for everyone")
+	var million_lunch = fast.searcher_lunch()
+	fast.state.shares[4] = 16000000
+	check(fast.searcher_lunch() > 5.0 and fast.searcher_lunch() < million_lunch and fast.lunch_length(0) > 5.0, "millions of lunch shares continue shortening breaks above five seconds")
 	var interrupted = Game.new()
 	interrupted.rng.seed = 12345
 	interrupted.state.cash = 100000
@@ -138,8 +191,21 @@ func test_worker_scaling() -> void:
 	game.state.upgrades[3] = 101
 	check(later_speed - game.worker_duration(expert) < early_speed_gain, "speed upgrades have diminishing returns")
 	game.state.shares[2] = 1000000
+	var million_speed = game.worker_duration(expert)
+	game.state.shares[2] = 16000000
+	check(game.worker_duration(expert) < million_speed and game.worker_duration(expert) > 0.5, "millions of speed shares still improve search duration")
 	expert.boost_left = 10
 	check(first_speed < Crew.seconds_base(expert) and later_speed < first_speed and game.worker_duration(expert) < later_speed and game.worker_duration(expert) > 0.5, "speed boosts approach but never cross half a second")
+	game.state.shares[0] = 1000000
+	var million_value = game.portfolio_multiplier()
+	game.state.shares[0] = 16000000
+	check(is_equal_approx(million_value, 50001.0) and is_equal_approx(game.portfolio_multiplier(), 800001.0), "value shares remain linear at millions of shares")
+	game.state.shares[1] = 1000000
+	check(is_equal_approx(game.portfolio_multiplier(), 950001.0), "15-percent value shares remain linear")
+	game.state.upgrades[4] = 100
+	var lunch_before = game.searcher_lunch()
+	game.state.upgrades[4] = 101
+	check(game.searcher_lunch() < lunch_before and game.searcher_lunch() > 5.0, "late canteen upgrades still shorten lunch")
 
 	var online = Game.new()
 	var offline = Game.new()
@@ -505,7 +571,7 @@ func test_rejuvenation_shares() -> void:
 	game.state.points = 10000
 	check(game.trade_stock(5, true, 0, 50), "buy rejuvenation shares")
 	var half = game.retirement_age(person)
-	check(is_equal_approx(half, 72.5) and is_equal_approx(game.retirement_age(role), half), "fifty shares close half the gap to eighty for crew and office")
+	check(half > 65.0 and half < 70.0 and is_equal_approx(game.retirement_age(role), half), "fifty shares modestly raise crew and office retirement ages equally")
 	check(game.trade_stock(5, true, 0, 50), "buy more rejuvenation shares")
 	var more = game.retirement_age(person)
 	check(more > half and more - half < half - 65.0 and more < 80.0, "additional shares give diminishing returns below eighty")
@@ -544,6 +610,10 @@ func test_rejuvenation_shares() -> void:
 	sold.state.roles[5].age = 70.0
 	check(sold.trade_stock(5, false, 0, 0) and sold.state.people.is_empty() and not sold.state.roles[5].employed, "selling shares immediately retires staff already past their new retirement age")
 	check(sold.state.retirements.size() == 2 and sold.state.retirements[1].age == 70.0, "selling shares records actual office retirement age")
+	game.state.shares[5] = 20000000
+	var age_20m = game.retirement_age(game.state.people[0])
+	game.state.shares[5] = 25000000
+	check(age_20m >= 77.0 and age_20m < 80.0 and game.retirement_age(game.state.people[0]) > age_20m and game.retirement_age(game.state.people[0]) < 80.0, "20 to 25 million rejuvenation shares reach the high seventies without a plateau")
 
 func test_save_validation() -> void:
 	var game = Game.new()
@@ -1068,7 +1138,7 @@ func test_office_roles() -> void:
 	game.state.roles[0].speed = 0
 	game.state.cash = 5000.0
 	check(game.buy_role_upgrade(0, "speed") and game.role_interval(0) == 48.0, "speed upgrade shortens the interval")
-	check(game.buy_role_upgrade(0, "lunch") and is_equal_approx(game.lunch_length(0), 42.0), "lunch upgrade shortens lunch")
+	check(game.buy_role_upgrade(0, "lunch") and game.lunch_length(0) < 60.0 and game.lunch_length(0) > 5.0, "lunch upgrade shortens lunch")
 	game.state.roles[0].speed = Game.MAX_ROLE_LEVEL
 	check(not game.buy_role_upgrade(0, "speed"), "role upgrades have a maximum")
 
@@ -1118,7 +1188,7 @@ func test_lunch_and_pay() -> void:
 	game.advance(30)
 	check(alex.lunch_left == 0.0 and alex.clock == 0.0, "lunch ends and work resumes")
 	game.state.upgrades[4] = 2
-	check(is_equal_approx(game.searcher_lunch(), 60.0 * 0.85 * 0.85), "canteen shortens searcher lunch")
+	check(game.searcher_lunch() < 60.0 and game.searcher_lunch() > 5.0, "canteen shortens searcher lunch")
 	game.state.upgrades[0] = 2
 	game.state.upgrades[3] = 2
 	check(is_equal_approx(game.worker_salary(alex), alex.salary * 1.2), "better tools raise searcher pay")

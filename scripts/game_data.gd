@@ -78,7 +78,7 @@ const UPGRADES = [
 	{"name": "Specialist training", "description": "Improve rare-find chance with diminishing returns (searchers want 5% more pay per level)", "base": 300},
 	{"name": "Market contacts", "description": "+20% sale value per level", "base": 250},
 	{"name": "Power tools", "description": "Improve search speed towards 0.5s per search (searchers want 5% more pay per level)", "base": 400},
-	{"name": "Canteen", "description": "Searcher lunch breaks 15% shorter per level", "base": 200},
+	{"name": "Canteen", "description": "Shorten searcher lunch breaks with diminishing returns", "base": 200},
 ]
 
 const STOCKS = [
@@ -87,7 +87,7 @@ const STOCKS = [
 	{"name": "Swift Shovels", "base": 5, "bonus": 0.05, "effect": "speed"},
 	{"name": "Smiley Exchange", "base": 8, "bonus": 0.0, "effect": "trading"},
 	{"name": "Lunchbox Collective", "base": 10, "bonus": 0.01, "effect": "lunch"},
-	{"name": "Rejuvenation Remedies", "base": 12, "bonus": 50.0, "effect": "retirement"},
+	{"name": "Rejuvenation Remedies", "base": 12, "effect": "retirement"},
 ]
 
 const MYTHICAL = [

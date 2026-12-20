@@ -29,6 +29,11 @@ var restore_confirmation: ConfirmationDialog
 var overwrite_confirmation: ConfirmationDialog
 var touch_scrolling = false
 var tutorial_dialog: AcceptDialog
+var loading_panel: Control
+var loading_progress: ProgressBar
+var loading_total = 0.0
+var loading_game = false
+var starting_game = true
 
 func _ready() -> void:
 	_build_shell()
@@ -38,17 +43,43 @@ func _ready() -> void:
 	else:
 		var elapsed = maxf(0.0, Time.get_unix_time_from_system() - game.state.saved_at)
 		if elapsed >= 2.0 and FileAccess.file_exists(Game.SAVE_PATH):
-			var report = game.advance_offline(game.offline_seconds(elapsed))
-			_queue_offline_report(report)
-			_save()
+			_start_offline(elapsed)
+			return
+	_finish_startup()
+
+func _finish_startup() -> void:
 	_refresh()
-	if not save_blocked and not game.state.tutorial_seen:
+	if starting_game and not save_blocked and not game.state.tutorial_seen:
 		game.state.tutorial_seen = true
 		_save()
 		_show_tutorial()
+	starting_game = false
+
+func _start_offline(elapsed: float) -> void:
+	loading_total = game.offline_seconds(elapsed)
+	game.begin_offline(loading_total)
+	loading_game = true
+	loading_progress.value = 0.0
+	loading_panel.visible = true
+
+func _process_offline() -> void:
+	var deadline = Time.get_ticks_usec() + 10000
+	while game.offline_remaining > 0.0 and Time.get_ticks_usec() < deadline:
+		var batch = 1000000.0 if game._can_fast_forward() else 250.0
+		game.step_offline(minf(batch, game.offline_remaining))
+	loading_progress.value = 100.0 * (loading_total - game.offline_remaining) / loading_total
+	if game.offline_remaining <= 0.0:
+		_queue_offline_report(game.finish_offline())
+		loading_game = false
+		loading_panel.visible = false
+		_save()
+		_finish_startup()
 
 func _process(delta: float) -> void:
 	if suspended_at > 0.0:
+		return
+	if loading_game:
+		_process_offline()
 		return
 	game.advance(delta)
 	if not game.automation_message.is_empty():
@@ -72,15 +103,19 @@ func _notification(what: int) -> void:
 		var elapsed = maxf(0.0, Time.get_unix_time_from_system() - suspended_at)
 		suspended_at = 0.0
 		if not save_blocked:
-			var report = game.advance_offline(game.offline_seconds(elapsed))
-			_queue_offline_report(report)
-		_refresh()
-		_save()
+			if loading_game:
+				game.extend_offline(elapsed)
+				loading_total += elapsed
+			elif elapsed > 0.0:
+				_start_offline(elapsed)
+		if not loading_game:
+			_refresh()
+			_save()
 	elif what == NOTIFICATION_WM_CLOSE_REQUEST:
 		_save()
 
 func _save() -> void:
-	if not save_blocked and not game.save_game():
+	if not save_blocked and not loading_game and not game.save_game():
 		message = game.last_error
 		notice_label.text = message
 
@@ -125,7 +160,7 @@ func _build_shell() -> void:
 	tabs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tabs.add_theme_constant_override("separation", 3)
 	tab_scroll.add_child(tabs)
-	for name in ["Sites", "Crew", "Office", "Finds", "Upgrades", "Vehicles", "Company"]:
+	for name in ["Sites", "Crew", "Office", "Finds", "Upgrades", "Vehicles", "Company", "Mini-games"]:
 		var button = _button(name)
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.add_theme_font_size_override("font_size", 13)
@@ -171,6 +206,23 @@ func _build_shell() -> void:
 	tutorial_scroll.add_child(tutorial_text)
 	tutorial_dialog.add_child(tutorial_scroll)
 	add_child(tutorial_dialog)
+	loading_panel = ColorRect.new()
+	loading_panel.color = Color("#19262b")
+	loading_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	loading_panel.visible = false
+	add_child(loading_panel)
+	var loading_box = VBoxContainer.new()
+	loading_box.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	loading_box.offset_left = -150
+	loading_box.offset_right = 150
+	loading_box.offset_top = -45
+	loading_box.offset_bottom = 45
+	loading_panel.add_child(loading_box)
+	loading_box.add_child(_label("BONE IDLE", 28, Color("#f4dfaa")))
+	loading_box.add_child(_label("Catching up on your company...", 16, Color("#d8ded2")))
+	loading_progress = ProgressBar.new()
+	loading_progress.custom_minimum_size = Vector2(300, 24)
+	loading_box.add_child(loading_progress)
 
 func _switch_tab(name: String) -> void:
 	tab = name
@@ -195,8 +247,12 @@ func _refresh() -> void:
 		"Upgrades": _upgrades_view()
 		"Vehicles": _vehicles_view()
 		"Company": _company_view()
+		"Mini-games": _minigames_view()
 		"Settings": _settings_view()
 	scroll.set_deferred("scroll_vertical", old_scroll)
+
+func _minigames_view() -> void:
+	_card("MINI-GAMES — COMING SOON", "Ideas in the works: mining and drilling, a dumper-truck jump, and an asteroid shooter. Unlocks and tickets are not available yet.")
 
 func _settings_view() -> void:
 	var backup = _card("LOCAL BACKUP", "Your game saves on this device. Export a backup to a separate file, and keep it somewhere safe. Restoring replaces your current game.")
@@ -566,19 +622,19 @@ func _company_view() -> void:
 		_action(box, "Cancel", _confirm_prestige.bind(false))
 	else:
 		_action(box, "Sell company for %s reputation" % format_number(reward), _confirm_prestige.bind(true), reward < 1)
-	_card("STOCK MARKET", "Spend reputation on permanent shares. Prices fluctuate over time. Buy percentages use the number currently affordable; sell percentages use current holdings. 1%% and 10%% trade at least 1 and 5 shares respectively. Current sale-value bonus: +%s%%." % format_number((game.portfolio_multiplier() - 1.0) * 100))
+	_card("STOCK MARKET", "Spend reputation on permanent shares. Prices fluctuate over time. Buy percentages use the number currently affordable; sell percentages use current holdings. 1%% and 10%% trade at least 1 and 5 shares respectively. Current sale-value bonus: +%s%%." % format_number((game.portfolio_multiplier() - 1.0) * 100, 2))
 	for i in Data.STOCKS.size():
 		var info: Dictionary = Data.STOCKS[i]
 		var price = game.stock_price(i, Time.get_unix_time_from_system())
 		var effect = "A purely tradeable share. Tea may taste slightly more cheerful."
 		if info.effect == "speed":
-			effect = "Each share adds 5% speed-upgrade strength, approaching 0.5s per search."
+			effect = "Shares improve speed-upgrade strength with diminishing returns, approaching 0.5s per search."
 		elif info.effect == "value":
 			effect = "Each share adds %d%% sale value." % int(info.bonus * 100)
 		elif info.effect == "lunch":
-			effect = "Each share helps shorten everyone's lunch breaks, to a minimum of 5 seconds."
+			effect = "Shares shorten everyone's lunch breaks with diminishing returns, approaching 5 seconds."
 		elif info.effect == "retirement":
-			effect = "Raises crew and office retirement ages towards 80 with diminishing returns (50 shares close half the gap). Selling shares lowers retirement ages and may immediately retire staff."
+			effect = "Raises crew and office retirement ages towards 80 with diminishing returns. Selling shares lowers retirement ages and may immediately retire staff."
 		var description = "Price: %s reputation  |  Owned: %s\n%s" % [format_number(price), format_number(game.state.shares[i]), effect]
 		if game.has_store("analyst"):
 			var last_price = int(game.state.analyst_prices[i])

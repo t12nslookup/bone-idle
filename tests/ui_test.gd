@@ -22,7 +22,7 @@ func _run() -> void:
 	ui._show_tutorial()
 	check(ui.tutorial_dialog.visible, "tutorial can be replayed")
 	ui.tutorial_dialog.hide()
-	for tab in ["Sites", "Crew", "Office", "Finds", "Upgrades", "Vehicles", "Company", "Settings"]:
+	for tab in ["Sites", "Crew", "Office", "Finds", "Upgrades", "Vehicles", "Company", "Mini-games", "Settings"]:
 		ui._switch_tab(tab)
 		check(ui.content.get_child_count() > 0, tab + " tab renders")
 	await test_tab_scroll(ui)
@@ -98,11 +98,25 @@ func _run() -> void:
 	test_v12_save(saved)
 	test_v13_save(saved)
 	test_v14_save(saved)
+	await test_loading(ui)
 	ui.queue_free()
 	test_blocked_save_recovery()
 	if failures == 0:
 		print("All Bone Idle UI tests passed.")
 	quit(1 if failures else 0)
+
+func test_loading(ui) -> void:
+	ui._save()
+	var before = FileAccess.get_file_as_string("user://bone_idle_save.json")
+	ui._start_offline(3000.0)
+	check(ui.loading_panel.visible and ui.loading_progress.value == 0.0, "offline loading displays progress")
+	ui._save()
+	check(FileAccess.get_file_as_string("user://bone_idle_save.json") == before, "partial offline progress never overwrites the save")
+	while ui.loading_game:
+		await process_frame
+	check(not ui.loading_panel.visible and ui.loading_progress.value == 100.0, "offline loading completes and hides progress")
+	var saved = preload("res://scripts/game.gd").new()
+	check(saved.load_game() and is_equal_approx(saved.state.cash, ui.game.state.cash), "completed offline progress is saved")
 
 func test_tab_scroll(ui) -> void:
 	var original_touch = Input.emulate_touch_from_mouse
@@ -115,7 +129,7 @@ func test_tab_scroll(ui) -> void:
 	await process_frame
 	await process_frame
 	var tabs: HBoxContainer = ui.tab_scroll.get_child(0)
-	var company: Button = tabs.get_child(tabs.get_child_count() - 1)
+	var company: Button = tabs.get_child(tabs.get_child_count() - 2)
 	var bar = ui.tab_scroll.get_h_scroll_bar()
 	check(bar.max_value > bar.page, "phone-width tab bar can scroll horizontally")
 	check(not company.clip_text and company.size.x >= company.get_theme_font("font").get_string_size(company.text, HORIZONTAL_ALIGNMENT_LEFT, -1, company.get_theme_font_size("font_size")).x, "Company tab has room for its full label")
@@ -157,8 +171,8 @@ func test_tab_scroll(ui) -> void:
 	Input.parse_input_event(up)
 	await process_frame
 	check(ui.tab == "Company", "Company tab is tappable after scrolling")
-	root.size = Vector2i(480, 854)
-	root.content_scale_size = Vector2i(480, 854)
+	root.size = Vector2i(640, 854)
+	root.content_scale_size = Vector2i(640, 854)
 	await process_frame
 	await process_frame
 	check(bar.max_value <= bar.page and company.get_global_rect().end.x <= ui.tab_scroll.get_global_rect().end.x + 1, "all tabs fit without scrolling when the bar is wide enough")
@@ -541,13 +555,13 @@ func test_late_upgrade_and_retirement_display(ui) -> void:
 	ui.game.state.people[0].retire_age = 65.0
 	ui._switch_tab("Crew")
 	var text: String = ui.content.get_child(1).get_child(0).get_child(1).text
-	check("retires at 72.5" in text, "crew displays extended retirement age")
+	check(("retires at %.1f" % ui.game.retirement_age(ui.game.state.people[0])) in text, "crew displays extended retirement age")
 	ui.game.state.store[0] = true
 	ui.game.state.roles[1].employed = true
 	ui.game.state.roles[1].retire_age = 65.0
 	ui._switch_tab("Office")
 	text = ui.content.get_child(2).get_child(0).get_child(1).text
-	check("retires at 72.5" in text, "office displays extended retirement age")
+	check(("retires at %.1f" % ui.game.retirement_age(ui.game.state.roles[1])) in text, "office displays extended retirement age")
 	ui._switch_tab("Company")
 	text = ui.content.get_child(7).get_child(0).get_child(1).text
 	check("Selling shares lowers retirement ages" in text, "rejuvenation share explains the effect of selling")

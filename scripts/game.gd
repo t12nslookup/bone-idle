@@ -51,6 +51,8 @@ var trainer_working = false
 var acting_role = -1
 var simulation_time = 0.0
 var automation_message = ""
+var offline_remaining = 0.0
+var offline_time = 0.0
 
 func _init() -> void:
 	rng.randomize()
@@ -732,27 +734,50 @@ func offline_seconds(elapsed: float) -> float:
 	return maxf(elapsed, 0.0)
 
 func advance_offline(seconds: float) -> Dictionary:
+	begin_offline(seconds)
+	step_offline(offline_remaining)
+	return finish_offline()
+
+func begin_offline(seconds: float) -> void:
 	offline_report = {"seconds": maxf(seconds, 0.0), "payroll": 0.0, "searches": 0, "human_finds": 0, "bonus": 0.0, "retired": 0, "office_retired": [], "finds": [], "mythical": [], "automation": [], "automation_total": 0}
 	offline_report.finds.resize(Data.FINDS.size())
 	offline_report.finds.fill(0)
-	advance(seconds, true)
+	offline_remaining = maxf(seconds, 0.0)
+	offline_time = Time.get_unix_time_from_system() - int(offline_remaining + state.tick_fraction)
+
+func extend_offline(seconds: float) -> void:
+	offline_remaining += maxf(seconds, 0.0)
+	offline_report.seconds += maxf(seconds, 0.0)
+
+func step_offline(seconds: float) -> void:
+	var step = minf(offline_remaining, maxf(0.0, seconds))
+	var ticks = int(state.tick_fraction + step)
+	advance(step, true, offline_time)
+	offline_time += ticks
+	offline_remaining -= step
+
+func finish_offline() -> Dictionary:
 	var report = offline_report
 	offline_report = {}
 	return report
 
-func advance(seconds: float, offline: bool = false) -> void:
+func advance(seconds: float, offline: bool = false, start_time: float = -1.0) -> void:
 	state.tick_fraction += maxf(seconds, 0.0)
 	var ticks = int(state.tick_fraction)
 	state.tick_fraction -= ticks
-	simulation_time = Time.get_unix_time_from_system() - ticks
+	simulation_time = start_time if start_time >= 0.0 else Time.get_unix_time_from_system() - ticks
 	# Once a round of office work changes nothing, further idle chunks can skip ahead.
 	var settled = false
+	var fast_forward_check = 0
 	while ticks > 0:
-		if offline and _can_fast_forward():
+		if offline and fast_forward_check == 0 and _can_fast_forward():
 			var chunk = mini(ticks, _ticks_until_retirement())
+			var office_wage = _idle_office_wage()
+			if office_wage > 0.0:
+				chunk = mini(chunk, maxi(1, int(floor(state.cash / office_wage))))
 			if state.refresh_level > 0:
 				chunk = mini(chunk, maxi(1, int(ceil(REFRESH_DECAY_SECONDS - state.refresh_decay))))
-			if not settled:
+			if not settled or office_wage > 0.0:
 				chunk = mini(chunk, _ticks_until_role_action(offline))
 			_role_changed = false
 			_role_acted = false
@@ -765,6 +790,7 @@ func advance(seconds: float, offline: bool = false) -> void:
 			ticks -= chunk
 			continue
 		settled = false
+		fast_forward_check = (fast_forward_check + 1) % 64
 		simulation_time += 1
 		_tick(offline)
 		ticks -= 1
@@ -778,7 +804,10 @@ func worker_salary(person: Dictionary) -> float:
 	return person.salary * multiplier * promotion_raise * (1.0 + (raw - 1.0) * (1.0 - 0.15 * state.negotiation))
 
 func searcher_lunch() -> float:
-	return maxf(5.0, LUNCH_SECONDS * pow(0.85, state.upgrades[4]) / (1.0 + Data.STOCKS[4].bonus * state.shares[4]))
+	return _lunch_duration(state.upgrades[4])
+
+func _lunch_duration(level: int) -> float:
+	return 5.0 + 55.0 / (1.0 + log(1.0 + float(state.shares[4])) / log(35.0) + log(1.0 + float(level)))
 
 # Resting (at lunch or between jobs) counts down any lunch break in progress.
 func _rest(person: Dictionary, ticks: int) -> void:
@@ -807,8 +836,13 @@ func site_staffed(site_id: int, counts: Array) -> bool:
 
 func _can_fast_forward() -> bool:
 	# Office payroll and actions interleave with crew pay each second.
-	for i in Data.ROLES.size():
-		if role_active(i, true) and state.cash >= role_wage(i):
+	var office_wage = _idle_office_wage()
+	if office_wage > 0.0:
+		if not state.people.is_empty() or state.cash < office_wage:
+			return false
+		if role_active(role_index("hr"), true) and (has_store("auto_hire") or has_store("auto_replace")):
+			return false
+		if role_active(role_index("property"), true) and (has_store("property_automation") or has_store("property_development")):
 			return false
 	for site in state.sites:
 		if site.investigation > 0:
@@ -827,6 +861,13 @@ func _can_fast_forward() -> bool:
 			return false
 	return true
 
+func _idle_office_wage() -> float:
+	var total = 0.0
+	for i in Data.ROLES.size():
+		if role_active(i, true) and state.cash >= role_wage(i):
+			total += role_wage(i)
+	return total
+
 func _ticks_until_retirement() -> int:
 	var ticks = 1 << 30
 	for person in state.people:
@@ -841,7 +882,7 @@ func _ticks_until_retirement() -> int:
 			if is_finite(promotion_experience):
 				ticks = mini(ticks, maxi(1, int(ceil((promotion_experience - person.experience) * Crew.YEAR_SECONDS - 1e-6))))
 	for i in Data.ROLES.size():
-		if role_active(i, true):
+		if role_active(i, true) and state.cash >= role_wage(i):
 			var role: Dictionary = state.roles[i]
 			ticks = mini(ticks, maxi(1, int(ceil((retirement_age(role) - role.age) * Crew.AGE_YEAR_SECONDS))))
 	return ticks
@@ -856,7 +897,10 @@ func _pay_person(person: Dictionary, salary: float, ticks: int) -> void:
 	person.boost_left = maxf(0.0, person.boost_left - ticks)
 	person.review_clock += ticks
 	if person.review_clock >= REVIEW_SECONDS:
-		_review(person, salary)
+		if person.review_value == 0.0:
+			person.review_clock = fmod(person.review_clock, REVIEW_SECONDS)
+		else:
+			_review(person, salary)
 
 func _review(person: Dictionary, salary: float) -> void:
 	var bonus = salary * BONUS_SALARY_SECONDS
@@ -915,7 +959,7 @@ func role_interval(i: int) -> float:
 	return Data.ROLES[i].interval * pow(0.8, state.roles[i].speed)
 
 func lunch_length(i: int) -> float:
-	return maxf(5.0, LUNCH_SECONDS * pow(0.7, state.roles[i].lunch) / (1.0 + Data.STOCKS[4].bonus * state.shares[4]))
+	return _lunch_duration(int(state.roles[i].lunch))
 
 func role_upgrade_cost(i: int, kind: String) -> int:
 	return int((4 if kind == "speed" else 3) * pow(2.0, state.roles[i][kind]))
@@ -933,9 +977,8 @@ func buy_role_upgrade(i: int, kind: String) -> bool:
 # Ticks until the next action by a role whose work can change what the idle simulation does.
 func _ticks_until_role_action(offline: bool) -> int:
 	var ticks = 1 << 30
-	for id in ["seller", "scheduler", "property"]:
-		var i = role_index(id)
-		if not role_active(i, offline) or (id == "scheduler" and not state.scheduler_on):
+	for i in Data.ROLES.size():
+		if not role_active(i, offline) or state.cash < role_wage(i):
 			continue
 		var role: Dictionary = state.roles[i]
 		var wait = int(ceil(role_interval(i) - role.timer))
@@ -1075,8 +1118,8 @@ func _step_property_automation(seconds: int) -> void:
 
 func retirement_age(person: Dictionary) -> float:
 	var base: float = person.retire_age
-	var shares: float = state.shares[5]
-	return base + maxf(0.0, 80.0 - base) * (shares / (shares + Data.STOCKS[5].bonus))
+	var shares = float(state.shares[5])
+	return base + maxf(0.0, 80.0 - base) * log(1.0 + shares) / log(100000001.0 + shares)
 
 func _retire_due() -> int:
 	var retired = 0
@@ -1193,7 +1236,7 @@ func _upgraded_chance(base: float, limit: float, bonus: float) -> float:
 
 func worker_duration(person: Dictionary) -> float:
 	var base = maxf(MIN_SEARCH_SECONDS, Crew.seconds_base(person))
-	var strength = 1.0 + 0.1 * state.upgrades[3] + state.shares[2] * Data.STOCKS[2].bonus
+	var strength = 1.0 + 0.1 * state.upgrades[3] + Data.STOCKS[2].bonus * log(1.0 + float(state.shares[2])) / log(2.0)
 	if person.boost_left > 0.0:
 		strength *= BOOST_SPEED
 	return MIN_SEARCH_SECONDS + (base - MIN_SEARCH_SECONDS) / strength
