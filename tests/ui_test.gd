@@ -25,6 +25,7 @@ func _run() -> void:
 	for tab in ["Sites", "Crew", "Office", "Finds", "Upgrades", "Vehicles", "Company", "Mini-games", "Settings"]:
 		ui._switch_tab(tab)
 		check(ui.content.get_child_count() > 0, tab + " tab renders")
+	await test_digger(ui)
 	await test_tab_scroll(ui)
 	await test_touch_scroll(ui)
 	ui.game.state.cash = 1000.0
@@ -98,12 +99,67 @@ func _run() -> void:
 	test_v12_save(saved)
 	test_v13_save(saved)
 	test_v14_save(saved)
+	test_v15_save(saved)
 	await test_loading(ui)
 	ui.queue_free()
 	test_blocked_save_recovery()
 	if failures == 0:
 		print("All Bone Idle UI tests passed.")
 	quit(1 if failures else 0)
+
+func test_digger(ui) -> void:
+	var original: Dictionary = ui.game.state.duplicate(true)
+	var original_size = root.size
+	var original_scale_size = root.content_scale_size
+	var original_touch = Input.emulate_touch_from_mouse
+	root.size = Vector2i(320, 640)
+	root.content_scale_size = Vector2i(320, 640)
+	Input.emulate_touch_from_mouse = true
+	ui._switch_tab("Mini-games")
+	ui._open_minigame("digger")
+	var box = ui.content.get_child(0).get_child(0)
+	var view = box.get_child(box.get_child_count() - 1)
+	view._start()
+	for y in ui.digger.HEIGHT:
+		for x in ui.digger.WIDTH:
+			ui.digger.rows[y][x] = ui.digger.EMPTY
+	view._update()
+	await process_frame
+	await process_frame
+	var block: Button = view.grid.get_child(0)
+	ui.scroll.ensure_control_visible(block)
+	await process_frame
+	var block_rect = block.get_global_rect()
+	var scroll_rect = ui.scroll.get_global_rect()
+	check(block_rect.size.x >= 44 and block_rect.size.y >= 44 and block_rect.position.x >= scroll_rect.position.x and block_rect.end.x <= scroll_rect.end.x, "phone-width board has accessible, visible blocks")
+	var down = InputEventMouseButton.new()
+	down.position = block_rect.get_center()
+	down.global_position = down.position
+	down.button_index = MOUSE_BUTTON_LEFT
+	down.pressed = true
+	Input.parse_input_event(down)
+	var up = InputEventMouseButton.new()
+	up.position = down.position
+	up.global_position = down.position
+	up.button_index = MOUSE_BUTTON_LEFT
+	Input.parse_input_event(up)
+	await process_frame
+	check(ui.game.state.minigame_records.get("digger") == 1, "digger updates the depth record")
+	var saved = preload("res://scripts/game.gd").new()
+	check(saved.load_game() and saved.state.minigame_records.get("digger") == 1, "depth record is immediately saved")
+	ui._refresh()
+	check(is_instance_valid(view) and view.is_inside_tree(), "periodic refresh does not replace the active board")
+	ui._switch_tab("Sites")
+	ui._switch_tab("Mini-games")
+	ui._open_minigame("digger")
+	check(ui.digger.depth == 1 and ui.digger.tools == 19, "switching tabs preserves the current dig")
+	ui.game.state.earned = 1000.0
+	check(ui.game.prestige() and ui.game.state.minigame_records.get("digger") == 1, "depth record survives selling the company")
+	ui.game.state = original
+	ui._save()
+	root.size = original_size
+	root.content_scale_size = original_scale_size
+	Input.emulate_touch_from_mouse = original_touch
 
 func test_loading(ui) -> void:
 	ui._save()
@@ -444,6 +500,15 @@ func test_v14_save(game) -> void:
 	check(game.state.shares[0] == 3 and game.state.unknown_shares[0] == 3 and game.state.shares[5] == 0, "migration preserves existing shares and initializes rejuvenation shares")
 	game.state.points = 1000
 	check(game.trade_stock(5, true, 0, 50) and game.save_game() and game.load_game() and game.state.shares[5] == 50, "rejuvenation shares persist after reload")
+
+func test_v15_save(game) -> void:
+	var old = game.get_script().new().state
+	old.version = 15
+	old.erase("minigame_records")
+	var file = FileAccess.open(game.SAVE_PATH, FileAccess.WRITE)
+	file.store_string(JSON.stringify(old))
+	file.close()
+	check(game.load_game() and game.state.version == game.SAVE_VERSION and game.state.minigame_records.is_empty(), "version 15 saves migrate with empty mini-game records")
 
 func test_training_controls_and_office_certificate(ui) -> void:
 	var original: Dictionary = ui.game.state.duplicate(true)

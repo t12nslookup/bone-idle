@@ -5,6 +5,8 @@ const Data = preload("res://scripts/game_data.gd")
 const Banner = preload("res://scripts/pixel_banner.gd")
 const Crew = preload("res://scripts/crew.gd")
 const FakeAd = preload("res://scripts/fake_ad.gd")
+const Digger = preload("res://scripts/minigames/digger.gd")
+const DiggerView = preload("res://scripts/minigames/digger_view.gd")
 
 var game = Game.new()
 var tab = "Sites"
@@ -34,6 +36,10 @@ var loading_progress: ProgressBar
 var loading_total = 0.0
 var loading_game = false
 var starting_game = true
+var digger = Digger.new()
+var minigame_page = ""
+var rendered_tab = ""
+var rendered_minigame = ""
 
 func _ready() -> void:
 	_build_shell()
@@ -226,6 +232,8 @@ func _build_shell() -> void:
 
 func _switch_tab(name: String) -> void:
 	tab = name
+	if name == "Mini-games":
+		minigame_page = ""
 	scroll.scroll_vertical = 0
 	_refresh()
 
@@ -236,9 +244,13 @@ func _refresh() -> void:
 	cash_label.text = "CASH %s   |   REPUTATION %s" % [money(game.state.cash), format_number(game.state.points)]
 	var pending = _pending_automation_text()
 	notice_label.text = pending if not pending.is_empty() else (message if not message.is_empty() else "Find bones. Grow your company. Dig beyond Earth.")
+	if tab == "Mini-games" and rendered_tab == tab and rendered_minigame == minigame_page:
+		return
 	for child in content.get_children():
 		content.remove_child(child)
 		child.queue_free()
+	rendered_tab = tab
+	rendered_minigame = minigame_page
 	match tab:
 		"Sites": _sites_view()
 		"Crew": _crew_view()
@@ -252,7 +264,27 @@ func _refresh() -> void:
 	scroll.set_deferred("scroll_vertical", old_scroll)
 
 func _minigames_view() -> void:
-	_card("MINI-GAMES — COMING SOON", "Ideas in the works: mining and drilling, a dumper-truck jump, and an asteroid shooter. Unlocks and tickets are not available yet.")
+	if minigame_page == "digger":
+		var box = _card("MINI-GAMES", "A little digging between digs. The company continues working while you play.")
+		_action(box, "Back to mini-games", _open_minigame.bind(""))
+		var view = DiggerView.new()
+		view.setup(digger, int(minf(20.0, game.state.upgrades[3])), int(game.state.minigame_records.get("digger", 0)))
+		view.record_reached.connect(_record_minigame_depth)
+		box.add_child(view)
+	else:
+		var box = _card("MINI-GAMES", "Take a break and play. Mini-games are free and optional.")
+		_action(box, "The Big Dig", _open_minigame.bind("digger"))
+		_card("COMING SOON", "A dumper-truck jump and an asteroid shooter are planned.")
+
+func _open_minigame(id: String) -> void:
+	minigame_page = id
+	scroll.scroll_vertical = 0
+	_refresh()
+
+func _record_minigame_depth(depth: int) -> void:
+	if depth > int(game.state.minigame_records.get("digger", 0)):
+		game.state.minigame_records["digger"] = depth
+		_save()
 
 func _settings_view() -> void:
 	var backup = _card("LOCAL BACKUP", "Your game saves on this device. Export a backup to a separate file, and keep it somewhere safe. Restoring replaces your current game.")

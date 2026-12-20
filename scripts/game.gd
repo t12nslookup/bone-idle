@@ -4,7 +4,7 @@ const Data = preload("res://scripts/game_data.gd")
 const Crew = preload("res://scripts/crew.gd")
 const SAVE_PATH = "user://bone_idle_save.json"
 const RESTORE_PATH = "user://bone_idle_restore.tmp"
-const SAVE_VERSION = 15
+const SAVE_VERSION = 16
 const V11_SITE_COUNT = 7
 const V11_FIND_COUNT = 19
 const V11_STOCK_COUNT = 3
@@ -39,7 +39,7 @@ const REFRESH_DECAY_SECONDS = 600.0
 const MYTHICAL_CHANCE = 1.0 / 500000.0
 const AUTOMATION_DELAY = 60.0
 # These survive selling the company.
-const PERSISTENT_KEYS = ["store", "scheduler_on", "retirements", "discovered", "pending_discoveries", "completed_sites", "mythical_discovered", "pending_mythical", "training_rotation", "share_costs", "unknown_shares", "number_format", "auto_hire_on", "auto_replace_on", "property_automation_on", "property_development_on", "site_purchases", "tutorial_seen"]
+const PERSISTENT_KEYS = ["store", "scheduler_on", "retirements", "discovered", "pending_discoveries", "completed_sites", "mythical_discovered", "pending_mythical", "training_rotation", "share_costs", "unknown_shares", "number_format", "auto_hire_on", "auto_replace_on", "property_automation_on", "property_development_on", "site_purchases", "tutorial_seen", "minigame_records"]
 
 var rng = RandomNumberGenerator.new()
 var state: Dictionary
@@ -97,6 +97,7 @@ func new_game(points: int = 0, shares: Array = [], companies: int = 0) -> void:
 		"site_purchases": [],
 		"vehicles": [],
 		"tutorial_seen": false,
+		"minigame_records": {},
 		"analyst_prices": [],
 		"analyst_previous_prices": [],
 		"mythical_found": [],
@@ -206,6 +207,8 @@ func load_game(path: String = SAVE_PATH) -> bool:
 		_migrate_v13()
 	if state.version == 14:
 		_migrate_v14()
+	if state.version == 15:
+		_migrate_v15()
 	last_error = ""
 	return true
 
@@ -487,9 +490,19 @@ func _migrate_v14() -> void:
 			state[key].append(0)
 	state.version = 15
 
+func _migrate_v15() -> void:
+	state.minigame_records = {}
+	state.version = 16
+
 func _valid_save(data: Variant) -> bool:
 	if not data is Dictionary or not _whole(data.get("version"), 1, SAVE_VERSION):
 		return false
+	if data.version >= 16:
+		if not data.get("minigame_records") is Dictionary:
+			return false
+		for key in data.minigame_records:
+			if not key is String or key.is_empty() or not _whole(data.minigame_records[key], 0, 2147483647):
+				return false
 	var site_count = LEGACY_SITE_COUNT if data.version == 1 else (V11_SITE_COUNT if data.version <= 11 else Data.SITES.size())
 	var find_count = LEGACY_FIND_COUNT if data.version == 1 else (V11_FIND_COUNT if data.version <= 11 else Data.FINDS.size())
 	var stock_count = 2 if data.version < 8 else (V11_STOCK_COUNT if data.version <= 11 else (V14_STOCK_COUNT if data.version <= 14 else Data.STOCKS.size()))
@@ -1704,7 +1717,7 @@ func prestige() -> bool:
 	var carried = {}
 	var old_roles = state.roles.duplicate(true)
 	for key in PERSISTENT_KEYS:
-		carried[key] = state[key].duplicate(true) if state[key] is Array else state[key]
+		carried[key] = state[key].duplicate(true) if state[key] is Array or state[key] is Dictionary else state[key]
 	new_game(int(state.points) + reward, state.shares, int(state.companies) + 1)
 	for key in carried:
 		state[key] = carried[key]

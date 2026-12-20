@@ -3,6 +3,7 @@ extends SceneTree
 const Game = preload("res://scripts/game.gd")
 const Data = preload("res://scripts/game_data.gd")
 const Crew = preload("res://scripts/crew.gd")
+const Digger = preload("res://scripts/minigames/digger.gd")
 
 var failures = 0
 
@@ -38,6 +39,7 @@ func _initialize() -> void:
 	test_worker_scaling()
 	test_promotions()
 	test_training_career_balance()
+	test_digger()
 	if failures == 0:
 		print("All Bone Idle tests passed.")
 	quit(1 if failures else 0)
@@ -634,6 +636,37 @@ func test_save_validation() -> void:
 	round_trip = JSON.parse_string(JSON.stringify(game.state))
 	round_trip.people[0].review_value = 34588050888.3
 	check(game._valid_save(round_trip), "high value performance reviews are valid")
+	round_trip.minigame_records = {"digger": -1}
+	check(not game._valid_save(round_trip), "negative mini-game records are rejected")
+	round_trip.minigame_records = {"digger": 1.5}
+	check(not game._valid_save(round_trip), "fractional mini-game records are rejected")
+
+func test_digger() -> void:
+	var digger = Digger.new()
+	digger.start(100)
+	check(digger.tools == 40 and digger.rows.size() == Digger.HEIGHT, "digger caps the upgrade bonus and creates a board")
+	for y in Digger.HEIGHT:
+		for x in Digger.WIDTH:
+			digger.rows[y][x] = Digger.EMPTY
+	check(not digger.dig(2, 1) and digger.tools == 40, "unexposed blocks cannot be dug")
+	digger.rows[0][0] = Digger.TOOLS
+	check(digger.clue(1, 0), "neighbouring bonus gives a clue")
+	check(digger.dig(0, 0) and digger.tools == 42 and digger.depth == 1, "tools are collected after paying for a dig")
+	digger.rows[1][0] = Digger.DYNAMITE
+	digger.rows[2][1] = Digger.DYNAMITE
+	digger.rows[3][2] = Digger.TOOLS
+	check(digger.dig(0, 1) and digger.depth == 4 and digger.tools == 44, "explosions chain and collect tools without extra cost")
+	check(digger.rows[3][2] == Digger.DUG, "chained blast clears its full area")
+	digger.tools = 1
+	digger.rows[4][2] = Digger.EMPTY
+	check(digger.dig(2, 4) and digger.tools == 0 and not digger.dig(2, 5), "run ends when tools run out")
+	digger.start(0)
+	for y in Digger.HEIGHT:
+		for x in Digger.WIDTH:
+			digger.rows[y][x] = Digger.EMPTY
+	for y in Digger.HEIGHT:
+		check(digger.dig(0, y), "dig down through exposed blocks")
+	check(digger.depth == 6 and digger.top_depth == 1 and digger.rows.size() == Digger.HEIGHT, "deep digging scrolls and generates a new bottom row")
 
 func test_new_progression() -> void:
 	var game = Game.new()
